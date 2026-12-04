@@ -5,8 +5,22 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 
 abstract contract MarketplaceBase is ReentrancyGuard {
     uint256 public constant DIVIDEND_FEE_PERCENT = 5;
+    uint256 public constant SHIPPING_DEADLINE = 10 minutes;
+    uint256 public constant CONFIRMATION_WINDOW = 5 minutes;
+    uint256 public constant MAX_LOCATION_LENGTH = 100;
 
     address payable public immutable dividendPool;
+    address public immutable oracle;
+
+    enum OrderStatus {
+        None,
+        Paid,
+        Shipped,
+        InTransit,
+        Delivered,
+        Completed,
+        Cancelled
+    }
 
     struct Listing {
         uint256 unitPriceWei;
@@ -14,7 +28,22 @@ abstract contract MarketplaceBase is ReentrancyGuard {
         bool active;
     }
 
+    struct Order {
+        uint256 productId;
+        uint256 quantity;
+        uint256 productPrice;
+        uint256 dividendFee;
+        address buyer;
+        OrderStatus status;
+        uint64 createdAt;
+        uint64 deliveredAt;
+    }
+
     mapping(uint256 => Listing) public listings;
+    mapping(uint256 => Order) public orders;
+    mapping(address => uint256) public pendingPayments;
+
+    uint256 public orderCount;
 
     event ProductListed(
         uint256 indexed productId,
@@ -22,10 +51,43 @@ abstract contract MarketplaceBase is ReentrancyGuard {
         uint256 unitPriceWei
     );
 
-    constructor(address payable _dividendPool) {
+    event OrderStatusChanged(
+        uint256 indexed orderId,
+        uint256 indexed productId,
+        address indexed buyer,
+        address seller,
+        uint256 quantity,
+        OrderStatus status,
+        string location
+    );
+
+    event OrderCompleted(
+        uint256 indexed orderId,
+        uint256 indexed productId,
+        address indexed buyer,
+        address seller,
+        uint256 quantity,
+        uint256 productPrice,
+        uint256 dividendFee,
+        address dividendPool,
+        bool autoReleased
+    );
+
+    event PaymentDeferred(address indexed recipient, uint256 amount);
+
+    event PaymentWithdrawn(address indexed recipient, uint256 amount);
+
+    constructor(address payable _dividendPool, address _oracle) {
         require(_dividendPool != address(0), "Invalid dividend pool address");
+        require(_oracle != address(0), "Invalid oracle address");
 
         dividendPool = _dividendPool;
+        oracle = _oracle;
+    }
+
+    modifier onlyOracle() {
+        require(msg.sender == oracle, "Only oracle can perform this action");
+        _;
     }
 
     function listProduct(
@@ -82,19 +144,10 @@ abstract contract MarketplaceBase is ReentrancyGuard {
         );
     }
 
-    function _setUnitPrice(uint256 _productId, uint256 _newPriceWei) internal {
-        _requireSeller();
-
-        require(listings[_productId].active, "Product is not listed");
-        require(_newPriceWei > 0, "Price must be greater than zero");
-
-        listings[_productId].unitPriceWei = _newPriceWei;
-    }
-
-    function _buyProduct(
+    function buyProduct(
         uint256 _productId,
         uint256 _quantity
-    ) internal nonReentrant returns (uint256 totalPrice, uint256 dividendFee) {
+    ) external payable nonReentrant returns (uint256 orderId) {
         Listing storage listing = listings[_productId];
 
         require(listing.active, "Product is not for sale");
@@ -105,11 +158,11 @@ abstract contract MarketplaceBase is ReentrancyGuard {
             "Not enough listed quantity"
         );
 
-        uint256 totalPayment;
-        (totalPrice, dividendFee, totalPayment) = _calculatePayment(
-            listing.unitPriceWei,
-            _quantity
-        );
+        (
+            uint256 productPrice,
+            uint256 dividendFee,
+            uint256 totalPayment
+        ) = _calculatePayment(listing.unitPriceWei, _quantity);
 
         require(msg.value == totalPayment, "Incorrect ETH payment");
 
@@ -119,14 +172,230 @@ abstract contract MarketplaceBase is ReentrancyGuard {
             listing.active = false;
         }
 
-        (bool sellerPaid, ) = payable(_seller()).call{value: totalPrice}("");
+        orderId = ++orderCount;
+        orders[orderId] = Order({
+            productId: _productId,
+            quantity: _quantity,
+            productPrice: productPrice,
+            dividendFee: dividendFee,
+            buyer: msg.sender,
+            status: OrderStatus.Paid,
+            createdAt: uint64(block.timestamp),
+            deliveredAt: 0
+        });
 
-        if (!sellerPaid) {
-            _revertSellerPaymentFailed();
+        _emitStatusChanged(orderId, "Payment held in escrow");
+    }
+
+    function shipOrder(uint256 _orderId, string calldata _location) external {
+        _requireSeller();
+
+        Order storage order = _getOrder(_orderId);
+
+        require(
+            order.status == OrderStatus.Paid,
+            "Order is not awaiting shipment"
+        );
+
+        order.status = OrderStatus.Shipped;
+
+        _emitStatusChanged(_orderId, _validLocation(_location));
+    }
+
+    function recordInTransit(
+        uint256 _orderId,
+        string calldata _location
+    ) external onlyOracle {
+        Order storage order = _getOrder(_orderId);
+
+        _requireInTransit(order);
+
+        order.status = OrderStatus.InTransit;
+
+        _emitStatusChanged(_orderId, _validLocation(_location));
+    }
+
+    function recordDelivery(
+        uint256 _orderId,
+        string calldata _location
+    ) external onlyOracle {
+        Order storage order = _getOrder(_orderId);
+
+        _requireInTransit(order);
+
+        order.status = OrderStatus.Delivered;
+        order.deliveredAt = uint64(block.timestamp);
+
+        _emitStatusChanged(_orderId, _validLocation(_location));
+    }
+
+    function confirmReceipt(uint256 _orderId) external nonReentrant {
+        Order storage order = _getOrder(_orderId);
+
+        require(msg.sender == order.buyer, "Only buyer can confirm receipt");
+        require(
+            order.status == OrderStatus.Delivered ||
+                order.status == OrderStatus.Shipped ||
+                order.status == OrderStatus.InTransit,
+            "Order is not on its way"
+        );
+
+        _completeOrder(_orderId, order, false);
+    }
+
+    function releaseExpiredOrder(uint256 _orderId) external nonReentrant {
+        Order storage order = _getOrder(_orderId);
+
+        require(
+            order.status == OrderStatus.Delivered,
+            "Order is not delivered"
+        );
+        require(
+            block.timestamp >= order.deliveredAt + CONFIRMATION_WINDOW,
+            "Confirmation window is still open"
+        );
+
+        _completeOrder(_orderId, order, true);
+    }
+
+    function cancelOrder(uint256 _orderId) external nonReentrant {
+        Order storage order = _getOrder(_orderId);
+
+        require(order.status == OrderStatus.Paid, "Order cannot be cancelled");
+
+        if (msg.sender != _seller()) {
+            require(
+                msg.sender == order.buyer,
+                "Only seller or buyer can cancel"
+            );
+            require(
+                block.timestamp >= order.createdAt + SHIPPING_DEADLINE,
+                "Shipping deadline has not passed"
+            );
         }
 
-        (bool feePaid, ) = dividendPool.call{value: dividendFee}("");
-        require(feePaid, "Dividend fee payment failed");
+        order.status = OrderStatus.Cancelled;
+
+        Listing storage listing = listings[order.productId];
+        listing.availableQuantity += order.quantity;
+        listing.active = true;
+
+        _emitStatusChanged(_orderId, "Order cancelled and payment refunded");
+
+        _sendOrDefer(order.buyer, order.productPrice + order.dividendFee);
+    }
+
+    function withdrawPayments() external nonReentrant {
+        uint256 amount = pendingPayments[msg.sender];
+
+        require(amount > 0, "No payment available");
+
+        pendingPayments[msg.sender] = 0;
+
+        (bool success, ) = payable(msg.sender).call{value: amount}("");
+
+        require(success, "Payment withdrawal failed");
+
+        emit PaymentWithdrawn(msg.sender, amount);
+    }
+
+    function _setUnitPrice(uint256 _productId, uint256 _newPriceWei) internal {
+        _requireSeller();
+
+        require(listings[_productId].active, "Product is not listed");
+        require(_newPriceWei > 0, "Price must be greater than zero");
+
+        listings[_productId].unitPriceWei = _newPriceWei;
+    }
+
+    function _completeOrder(
+        uint256 _orderId,
+        Order storage _order,
+        bool _autoReleased
+    ) private {
+        _order.status = OrderStatus.Completed;
+
+        _emitStatusChanged(
+            _orderId,
+            _autoReleased
+                ? "Payment released after confirmation window"
+                : "Receipt confirmed by buyer"
+        );
+
+        emit OrderCompleted(
+            _orderId,
+            _order.productId,
+            _order.buyer,
+            _seller(),
+            _order.quantity,
+            _order.productPrice,
+            _order.dividendFee,
+            dividendPool,
+            _autoReleased
+        );
+
+        _sendOrDefer(_seller(), _order.productPrice);
+
+        if (_order.dividendFee > 0) {
+            (bool feePaid, ) = dividendPool.call{value: _order.dividendFee}("");
+            require(feePaid, "Dividend fee payment failed");
+        }
+    }
+
+    function _sendOrDefer(address _recipient, uint256 _amount) private {
+        (bool success, ) = payable(_recipient).call{value: _amount}("");
+
+        if (!success) {
+            pendingPayments[_recipient] += _amount;
+
+            emit PaymentDeferred(_recipient, _amount);
+        }
+    }
+
+    function _emitStatusChanged(
+        uint256 _orderId,
+        string memory _location
+    ) private {
+        Order storage order = orders[_orderId];
+
+        emit OrderStatusChanged(
+            _orderId,
+            order.productId,
+            order.buyer,
+            _seller(),
+            order.quantity,
+            order.status,
+            _location
+        );
+    }
+
+    function _getOrder(
+        uint256 _orderId
+    ) private view returns (Order storage order) {
+        order = orders[_orderId];
+
+        require(order.status != OrderStatus.None, "Order does not exist");
+    }
+
+    function _requireInTransit(Order storage _order) private view {
+        require(
+            _order.status == OrderStatus.Shipped ||
+                _order.status == OrderStatus.InTransit,
+            "Order is not in transit"
+        );
+    }
+
+    function _validLocation(
+        string calldata _location
+    ) private pure returns (string calldata) {
+        uint256 length = bytes(_location).length;
+
+        require(
+            length > 0 && length <= MAX_LOCATION_LENGTH,
+            "Location must be 1-100 bytes"
+        );
+
+        return _location;
     }
 
     function _calculatePayment(
@@ -151,6 +420,4 @@ abstract contract MarketplaceBase is ReentrancyGuard {
     function _requireSeller() internal view virtual;
 
     function _requireValidBuyer() internal view virtual;
-
-    function _revertSellerPaymentFailed() internal pure virtual;
 }

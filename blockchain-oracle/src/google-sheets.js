@@ -1,10 +1,11 @@
 const spreadsheetTabs = {
   ValueChain: {
-    lastColumn: "O",
+    lastColumn: "Q",
     headers: [
       "Event Recorded At",
       "Stage",
       "Event",
+      "Order ID",
       "Product ID",
       "Seller Address",
       "Buyer Address",
@@ -14,9 +15,55 @@ const spreadsheetTabs = {
       "Dividend Fee (ETH)",
       "Dividend Fee (Wei)",
       "Dividend Pool Contract Address",
+      "Settlement",
       "Transaction Hash",
       "Block Number",
       "Event ID",
+    ],
+  },
+  ProductTracking: {
+    lastColumn: "N",
+    headers: [
+      "Event Recorded At",
+      "Tracking Code",
+      "Stage",
+      "Order ID",
+      "Product ID",
+      "Seller Address",
+      "Buyer Address",
+      "Quantity",
+      "Status",
+      "Location",
+      "Status Changed At",
+      "Transaction Hash",
+      "Block Number",
+      "Event ID",
+    ],
+  },
+  Shipments: {
+    lastColumn: "F",
+    headers: [
+      "Tracking Code",
+      "Status",
+      "Location",
+      "Oracle Status",
+      "Transaction Hash",
+      "Processed At",
+    ],
+  },
+  OpenShipments: {
+    lastColumn: "J",
+    headers: [
+      "Tracking Code",
+      "Status",
+      "Next Step",
+      "Last Location",
+      "Status Since",
+      "Stage",
+      "Product ID",
+      "Quantity",
+      "Seller Address",
+      "Buyer Address",
     ],
   },
   Investments: {
@@ -76,6 +123,7 @@ const spreadsheetTabs = {
 
 const eventTabNames = [
   "ValueChain",
+  "ProductTracking",
   "Investments",
   "DividendPeriods",
   "DividendPayments",
@@ -111,11 +159,12 @@ async function addEventRow(tabName, row, log, recordedEventIds, appendRow) {
   const tabEventIds = recordedEventIds.get(tabName);
 
   if (tabEventIds.has(id)) {
-    return;
+    return false;
   }
 
   await appendRow(tabName, [...row, id]);
   tabEventIds.add(id);
+  return true;
 }
 
 function createGoogleSheetsStore({ sheets, spreadsheetId, logger = console }) {
@@ -240,14 +289,88 @@ function createGoogleSheetsStore({ sheets, spreadsheetId, logger = console }) {
     });
   }
 
+  async function loadPendingShipmentUpdates() {
+    const response = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: "Shipments!A2:F",
+    });
+
+    return (response.data.values ?? [])
+      .map((row, index) => ({
+        rowNumber: index + 2,
+        trackingCode: (row[0] ?? "").trim(),
+        status: (row[1] ?? "").trim(),
+        location: (row[2] ?? "").trim(),
+        oracleStatus: (row[3] ?? "").trim(),
+      }))
+      .filter(
+        (update) =>
+          update.oracleStatus === "" &&
+          (update.trackingCode !== "" ||
+            update.status !== "" ||
+            update.location !== ""),
+      );
+  }
+
+  async function updateShipmentRow(
+    rowNumber,
+    oracleStatus,
+    transactionHash,
+    processedAt,
+  ) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `Shipments!D${rowNumber}:F${rowNumber}`,
+      valueInputOption: "RAW",
+      requestBody: {
+        values: [[oracleStatus, transactionHash, processedAt]],
+      },
+    });
+  }
+
+  async function loadProductTrackingRows() {
+    const response = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `ProductTracking!A2:${spreadsheetTabs.ProductTracking.lastColumn}`,
+    });
+
+    return response.data.values ?? [];
+  }
+
+  async function replaceOpenShipments(rows) {
+    const { lastColumn } = spreadsheetTabs.OpenShipments;
+
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: `OpenShipments!A2:${lastColumn}`,
+    });
+
+    if (rows.length === 0) {
+      return;
+    }
+
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `OpenShipments!A2:${lastColumn}${rows.length + 1}`,
+      valueInputOption: "RAW",
+      requestBody: {
+        values: rows,
+      },
+    });
+  }
+
   return {
     addEventRow: (tabName, row, log, recordedEventIds) =>
       addEventRow(tabName, row, log, recordedEventIds, appendRow),
     appendRow,
     ensureSpreadsheetTabs,
     getLastProcessedBlock,
+    loadPendingShipmentUpdates,
+    loadProductTrackingRows,
     loadRecordedEventIds,
+    replaceOpenShipments,
     setLastProcessedBlock,
+    updateShipmentRow,
   };
 }
 

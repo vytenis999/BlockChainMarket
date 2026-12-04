@@ -1,6 +1,6 @@
 # BlockChainPR
 
-Decentralizuota prekybos ir investavimo sistema, veikianti Ethereum Sepolia testiniame tinkle. Tiekimo grandinės dalyviai atsiskaito ETH, o sistemos investicinis ERC-20 žetonas `KTUToken` (`KTU`) žymi investicinę nuosavybę ir suteikia teisę į dividendus. Node.js oracle stebi pardavimo įvykius, įrašo juos į Google Sheets ir inicijuoja periodines dividendų išmokas.
+Decentralizuota prekybos ir investavimo sistema, veikianti Ethereum Sepolia testiniame tinkle. Tiekimo grandinės dalyviai atsiskaito ETH, o sistemos investicinis ERC-20 žetonas `KTUToken` (`KTU`) žymi investicinę nuosavybę ir suteikia teisę į dividendus. Kiekvieno pirkimo apmokėjimas laikomas sutartyje (escrow), kol prekė pasiekia pirkėją: pardavėjui sumokama ir 5 % dividendų mokestis pervedamas tik pirkėjui patvirtinus prekės gavimą. Node.js oracle pagal kurjerio duomenis fiksuoja kiekvieno užsakymo judėjimą blokų grandinėje, įrašo prekės kelią ir užbaigtus pardavimus į Google Sheets bei inicijuoja periodines dividendų išmokas.
 
 ## Technologijos
 
@@ -30,7 +30,9 @@ BlockChainPR/
 |   |   |-- dividend-processor.js
 |   |   |-- event-processor.js
 |   |   |-- event-sources.js
-|   |   `-- google-sheets.js
+|   |   |-- google-sheets.js
+|   |   |-- shipment-processor.js
+|   |   `-- transaction-queue.js
 |   |-- oracle.js
 |   |-- package.json
 |   |-- credentials.json
@@ -50,26 +52,46 @@ BlockChainPR/
 | `KTUToken.sol`           | OpenZeppelin ERC-20 investicinis žetonas su 1 000 000 KTU žetonų pradine pasiūla, deginimu ir galimybe per `ERC20Votes` tikrinti ankstesniuose blokuose užfiksuotą balsų galią. |
 | `TokenSale.sol`          | Parduoda iš anksto į sutartį pervestus KTU žetonus už ETH.                                                                                                                      |
 | `DividendPool.sol`       | Kaupia 5 % ETH mokesčius, fiksuoja KTU žetonų balansų momentines kopijas ir periodais perveda ETH tiesiai investuotojams.                                                       |
-| `MarketplaceBase.sol`    | Abstrakti prekybos sutarčių bazė su bendru prekių pateikimo, kainų, atsargų ir ETH mokėjimų valdymu.                                                                            |
-| `ProducerWholesaler.sol` | Valdo gamintojo pasiūlymus ir pardavimus didmenininkams.                                                                                                                        |
-| `WholesalerRetailer.sol` | Valdo didmenininko pasiūlymus ir pardavimus mažmenininkams.                                                                                                                     |
-| `RetailerConsumer.sol`   | Valdo mažmenininko pasiūlymus ir pardavimus vartotojams.                                                                                                                        |
+| `MarketplaceBase.sol`    | Abstrakti prekybos sutarčių bazė su bendru prekių pateikimo, kainų, atsargų, sutartyje laikomų ETH mokėjimų ir užsakymų sekimo valdymu.                                         |
+| `ProducerWholesaler.sol` | Valdo gamintojo pasiūlymus ir didmenininkų užsakymus su apmokėjimu per sutartį.                                                                                                 |
+| `WholesalerRetailer.sol` | Valdo didmenininko pasiūlymus ir mažmenininkų užsakymus su apmokėjimu per sutartį.                                                                                              |
+| `RetailerConsumer.sol`   | Valdo mažmenininko pasiūlymus ir vartotojų užsakymus su apmokėjimu per sutartį.                                                                                                 |
 
 `MarketplaceBase` nėra diegiama atskirai. `ProducerWholesaler`, `WholesalerRetailer` ir `RetailerConsumer` paveldi bendrą prekybos logiką, tačiau yra diegiamos kaip trys savarankiškos sutartys ir gali būti plečiamos skirtingomis funkcijomis. Kiekviena jų savarankiškai saugo savo pasiūlymus. Produkto ID yra dalyvių sutartas identifikatorius; sutartys netikrina fizinio produkto kilmės, būklės ar ankstesniame etape įsigyto kiekio.
 
-## Tiekimo grandinė
+## Tiekimo grandinė ir prekių sekimas
 
 ```text
 Gamintojas -> Didmenininkas -> Mažmenininkas -> Vartotojas
 ```
 
-Kiekviename pardavimo etape:
+Kiekvienas pirkimas sukuria užsakymą. Prekybos sutartis laiko visą apmokėjimą, kol prekė pasiekia pirkėją:
 
 1. Pardavėjas paskelbia turimą produkto kiekį ir vieneto kainą.
 2. Pirkėjas iškviečia `calculatePayment` ir sužino mokėtiną sumą wei vienetais.
-3. Pirkėjas iškviečia `buyProduct` ir transakcijos `value` lauke nurodo apskaičiuotą `totalPayment` sumą.
-4. Visa produkto kaina ETH pervedama pardavėjui, o papildomas 5 % dydžio dividendų mokestis – į `DividendPool`. Apskaičiuojant mokestį, rezultatas suapvalinamas iki sveikojo wei skaičiaus.
-5. Pardavimo įvykį stebintis oracle įrašo operaciją į Google Sheets.
+3. Pirkėjas iškviečia `buyProduct` ir transakcijos `value` lauke nurodo apskaičiuotą `totalPayment` sumą. Sutartis sukuria užsakymą, kurio būsena `Paid`; jo ID yra nauja `orderCount()` reikšmė. Visas apmokėjimas kartu su 5 % mokesčiu lieka prekybos sutartyje.
+4. Pardavėjas perduoda prekę ir iškviečia `shipOrder(orderId, location)`. Būsena tampa `Shipped`.
+5. Oracle užfiksuoja kurjerio praneštą judėjimą: `recordInTransit(orderId, location)`, kurį galima kviesti kelis kartus, ir `recordDelivery(orderId, location)`. Būsena tampa `InTransit`, vėliau `Delivered`.
+6. Pirkėjas iškviečia `confirmReceipt(orderId)`. Tik tada produkto kaina pervedama pardavėjui, o 5 % mokestis, suapvalintas iki sveikojo wei skaičiaus, – į `DividendPool`. Būsena tampa `Completed`.
+7. Oracle kiekvieną būsenos pasikeitimą įrašo į `ProductTracking` lapą, o kiekvieną užbaigtą pardavimą – į `ValueChain` lapą.
+
+| Būsena      | Kas nustato                                                                               | Reikšmė                                                  |
+| ----------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `Paid`      | Pirkėjas, `buyProduct`                                                                    | Apmokėjimas laikomas sutartyje; prekė dar pas pardavėją. |
+| `Shipped`   | Pardavėjas, `shipOrder`                                                                   | Pardavėjas išsiuntė prekę.                               |
+| `InTransit` | Oracle, `recordInTransit`                                                                 | Kurjeris pranešė naują vietą.                            |
+| `Delivered` | Oracle, `recordDelivery`                                                                  | Kurjeris pranešė, kad prekė pristatyta pirkėjui.         |
+| `Completed` | Pirkėjas, `confirmReceipt`, arba bet kas pasibaigus laukimo laikui, `releaseExpiredOrder` | Pardavėjui ir `DividendPool` sumokėta.                   |
+| `Cancelled` | Pardavėjas arba pirkėjas, `cancelOrder`                                                   | Užsakymas nebuvo išsiųstas, pirkėjui grąžinti pinigai.   |
+
+Išimtys:
+
+- Pirkėjas gali patvirtinti gavimą iškart po išsiuntimo, nelaukdamas oracle.
+- Jei pirkėjas nepatvirtina gavimo per `CONFIRMATION_WINDOW` (5 minučių) nuo užfiksuoto pristatymo, bet kas gali iškviesti `releaseExpiredOrder(orderId)`. Oracle tai atlieka automatiškai.
+- Pardavėjas bet kada gali atšaukti `Paid` būsenos užsakymą iškviesdamas `cancelOrder(orderId)`. Pirkėjas jį gali atšaukti, kai praeina `SHIPPING_DEADLINE` (10 minučių), o prekė vis dar neišsiųsta. Pirkėjui grąžinama visa suma, o kiekis grįžta į pasiūlymą.
+- Jei ETH pervedimas pardavėjui ar grąžinimas pirkėjui nepavyksta, suma saugoma `pendingPayments`, o gavėjas ją atsiima iškvietęs `withdrawPayments()`.
+
+Kurjerio duomenys į blokų grandinę patenka per oracle. Kurjerio vaidmenį atliekantis asmuo ar sistema `Shipments` lape prideda eilutę su užsakymo sekimo kodu, būsena (`InTransit` arba `Delivered`) ir vieta. Sekimo kodas – tai etapo kodas ir užsakymo ID: `PW-2` yra `ProducerWholesaler` užsakymas 2, `WR-2` – `WholesalerRetailer` užsakymas 2, `RC-2` – `RetailerConsumer` užsakymas 2. Etapo kodas reikalingas, nes kiekviena prekybos sutartis užsakymus numeruoja nuo 1. Kurjeris kodus randa `OpenShipments` lape, kurį oracle nuolat atnaujina: jame matomi visi išsiųsti, bet dar nepristatyti užsakymai su sekimo kodu, kitu žingsniu, paskutine vieta, pardavėju ir pirkėju. Užsakymas ten atsiranda pardavėjui iškvietus `shipOrder` ir dingsta, kai jis pristatomas arba užbaigiamas. `ProductTracking` lape saugoma visa kiekvieno užsakymo istorija. Oracle iš savo piniginės išsiunčia atitinkamą transakciją ir į tą pačią eilutę įrašo rezultatą bei transakcijos maišos reikšmę. Kiekviena prekybos sutartis tokius atnaujinimus priima tik iš konstruktoriui perduoto oracle adreso.
 
 ## Investavimas ir dividendai
 
@@ -106,7 +128,9 @@ Aplinkos reikalavimai, sutarčių kompiliavimas ir diegimas, Google Sheets paruo
 - Tiesioginių išmokų transakcijų mokesčius moka oracle piniginė. Didėjant investuotojų skaičiui, visų paketų apdorojimas gali trukti ilgiau nei nustatytas periodas; tokiu atveju kitas periodas uždaromas tik apdorojus ankstesnius paketus. Atidėtos sumos kito periodo neužblokuoja.
 - KTU žetonų turėtojų sąrašas saugo visus istorinius gavėjus, todėl jam augant apdorojimas brangsta net ir adresams nebeturint KTU žetonų. Didesnei sistemai verta svarstyti modelį, kuriame investuotojai patys atsiima dividendus, tačiau tam reikėtų keisti sutartis: dabartinėje sutartyje prieš uždarant kitą periodą vis tiek būtina apdoroti visus paketų adresus.
 - `ERC20Votes` balansų momentinei kopijai naudojamas ankstesnis blokas. KTU žetonų pervedimas tame pačiame bloke kaip periodo uždarymas įtakos turės tik kitam periodui.
-- Pardavėjas pats nurodo siūlomą kiekį. Sutartys nepatvirtina fizinio likučio, prekės pristatymo ar jos būklės.
+- Pardavėjas pats nurodo siūlomą kiekį. Sutartys nepatvirtina fizinio likučio ar prekės būklės, o pristatymo patikimumas priklauso nuo oracle gaunamų kurjerio duomenų ir pirkėjo patvirtinimo.
+- Oracle patikima, kad jis teisingai praneša apie siuntas. Melagingai užfiksavus pristatymą, pasibaigus laukimo laikui apmokėjimas atitektų pardavėjui. Ginčų sprendimo nėra: išsiųstas užsakymas, kurio pirkėjas nepatvirtina ir kurio pristatymo oracle neužfiksuoja, lieka sutartyje.
+- 10 minučių išsiuntimo terminas ir 5 minučių patvirtinimo laikas yra demonstracinės `MarketplaceBase` konstantos. Realioje sistemoje reikėtų dienų, o joms pakeisti būtina iš naujo įdiegti prekybos sutartis.
 - Oracle tęsia įvykių skaitymą po `OracleState` išsaugoto paskutinio apdoroto bloko. Pirmajam istoriniam įkėlimui būtina nurodyti tinkamą `ORACLE_START_BLOCK`; pernelyg senas blokas padidina RPC užklausų skaičių.
 
 ## Licencija

@@ -1,6 +1,7 @@
 # Remix Sepolia Manual Test Scenario
 
-This scenario tests the complete KTU token investment, three-stage supply chain,
+This scenario tests the complete KTU token investment, three-stage supply chain
+with escrowed payments and shipment tracking,
 balance snapshot, batch payout, manual claim, administrator withdrawal, and
 oracle flows on Sepolia. Use test ETH only.
 
@@ -13,13 +14,13 @@ The expected balances assume that all investor wallets accept ETH transfers.
 
 Use the five MetaMask accounts below. Record each full address before starting.
 
-| MetaMask account | Role                                                        | Responsibility                                                            |
-| ---------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Producer         | Producer and KTU token investor                             | Deploys and sells through `ProducerWholesaler`                            |
-| Wholesaler       | KTU token deployer, sale/pool administrator, and wholesaler | Deploys `KTUToken`, `DividendPool`, `TokenSale`, and `WholesalerRetailer` |
-| Retailer         | Retailer and KTU token investor                             | Deploys and sells through `RetailerConsumer`                              |
-| Consumer         | Consumer and KTU token investor                             | Buys from `RetailerConsumer`                                              |
-| Oracle           | Automation account                                          | Closes dividend periods and pays batches; never deploys a contract        |
+| MetaMask account | Role                                                        | Responsibility                                                                                |
+| ---------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Producer         | Producer and KTU token investor                             | Deploys and sells through `ProducerWholesaler`                                                |
+| Wholesaler       | KTU token deployer, sale/pool administrator, and wholesaler | Deploys `KTUToken`, `DividendPool`, `TokenSale`, and `WholesalerRetailer`                     |
+| Retailer         | Retailer and KTU token investor                             | Deploys and sells through `RetailerConsumer`                                                  |
+| Consumer         | Consumer and KTU token investor                             | Buys from `RetailerConsumer`                                                                  |
+| Oracle           | Automation and courier-data account                         | Records shipment movement, closes dividend periods and pays batches; never deploys a contract |
 
 Fund every account with enough Sepolia ETH for gas. The Producer, Wholesaler,
 Retailer, and Consumer also need the small purchase amounts shown below. Keep
@@ -40,8 +41,9 @@ only a small amount of test ETH in the Oracle account.
 5. For payable calls, enter the ETH amount separately in **VALUE** and select
    `Wei` or `Ether` as specified. After every payable call, reset **VALUE**
    to `0`. Check that it is `0` before every deployment and nonpayable call,
-   including `listProduct`, `transfer`, `closeDividendPeriod`,
-   `payDividendBatch`, and `claimDividend`.
+   including `listProduct`, `shipOrder`, `recordInTransit`, `recordDelivery`,
+   `confirmReceipt`, `transfer`, `closeDividendPeriod`, `payDividendBatch`,
+   and `claimDividend`.
 
 Never paste a private key into Remix. A contract address is not an account
 address; copy each deployed address carefully.
@@ -128,8 +130,13 @@ one `KTU` token equals `1000000000000000000` smallest token units. ETH values us
 
 ## 5. Deploy the three marketplaces
 
-The deploying account becomes the immutable seller. Pass only
-`DIVIDEND_POOL_ADDRESS` to each constructor.
+The deploying account becomes the immutable seller. Pass two constructor
+arguments to each marketplace: the pool and the **Oracle account address**,
+which is the only address allowed to record shipment movement.
+
+```text
+DIVIDEND_POOL_ADDRESS,ORACLE_ADDRESS
+```
 
 1. Select **Producer** and deploy `ProducerWholesaler`. Save the address as
    `PRODUCER_WHOLESALER_ADDRESS`. Verify `producer()` is Producer.
@@ -138,12 +145,34 @@ The deploying account becomes the immutable seller. Pass only
 3. Select **Retailer** and deploy `RetailerConsumer`. Save the address as
    `RETAILER_CONSUMER_ADDRESS`. Verify `retailer()` is Retailer.
 4. On all three contracts, verify `dividendPool()` returns
-   `DIVIDEND_POOL_ADDRESS` and `DIVIDEND_FEE_PERCENT()` returns `5`.
+   `DIVIDEND_POOL_ADDRESS`, `oracle()` returns the Oracle address,
+   `DIVIDEND_FEE_PERCENT()` returns `5`, `SHIPPING_DEADLINE()` returns `600`,
+   and `CONFIRMATION_WINDOW()` returns `300`.
 
 ## 6. Execute the real supply-chain scenario
 
 Use product ID `1` at every stage. A listing in one marketplace is independent
-from a listing in another marketplace.
+from a listing in another marketplace. Each marketplace numbers its own orders
+from `1`, so the first order in every marketplace below has order ID `1`.
+
+Keep the oracle process stopped for this section. The **Oracle** account calls
+`recordInTransit` and `recordDelivery` manually in Remix; section 10 tests the
+same steps through the oracle and the `Shipments` sheet.
+
+Text arguments such as locations must be wrapped in double quotes in Remix,
+because Remix splits the input on commas. For example, enter
+`1, "Producer farm, Kaunas"` for `shipOrder`.
+
+`orders(orderId)` returns `status` as a number:
+
+| Number | Status      |
+| -----: | ----------- |
+|    `1` | `Paid`      |
+|    `2` | `Shipped`   |
+|    `3` | `InTransit` |
+|    `4` | `Delivered` |
+|    `5` | `Completed` |
+|    `6` | `Cancelled` |
 
 ### Producer sells to Wholesaler
 
@@ -163,9 +192,21 @@ from a listing in another marketplace.
    - `totalPayment` = `10500000000000000` (`0.0105 ETH`)
 5. Select **Wholesaler**, enter `10500000000000000` in the VALUE field,
    select `wei`, and call `buyProduct(1, 10)`. This equals `0.0105 ETH`.
-6. Verify the listing quantity is `0` and `active = false`. The Producer
-   receives exactly `0.01 ETH`, and the pool receives `0.0005 ETH`.
-   Wholesaler pays the purchase transaction fee separately.
+   Reset VALUE to `0`.
+6. Verify the payment is held in escrow:
+   - `orderCount()` = `1` and `orders(1)` shows buyer Wholesaler, quantity
+     `10`, and `status` = `1` (`Paid`)
+   - the listing quantity is `0` and `active = false`
+   - the `ProducerWholesaler` contract balance is `0.0105 ETH`; the Producer
+     and `DividendPool` balances have **not** changed
+7. Select **Producer** and call `shipOrder(1, "Producer farm, Kaunas")`.
+   Verify `status` = `2`.
+8. Select **Oracle** and call `recordInTransit(1, "Logistics hub, Vilnius")`.
+   Verify `status` = `3`. Then call `recordDelivery(1, "Wholesaler warehouse")`
+   and verify `status` = `4` and `deliveredAt` is not `0`.
+9. Select **Wholesaler** and call `confirmReceipt(1)`. Verify `status` = `5`.
+   Producer receives exactly `0.01 ETH`, the pool receives `0.0005 ETH`, and
+   the `ProducerWholesaler` balance returns to `0`.
 
 ### Wholesaler sells to Retailer
 
@@ -182,9 +223,13 @@ from a listing in another marketplace.
    - `totalPayment` = `16800000000000000` (`0.0168 ETH`)
 4. Select **Retailer**, enter `16800000000000000` in the VALUE field,
    select `wei`, and call `buyProduct(1, 8)`. This equals `0.0168 ETH`.
-5. Verify the listing is inactive. Wholesaler receives exactly `0.016 ETH`,
-   and the pool receives `0.0008 ETH`. Retailer pays the purchase transaction
-   fee separately.
+   Reset VALUE to `0`. Verify `orders(1)` has `status` = `1` and that the
+   Wholesaler has not been paid yet.
+5. Select **Wholesaler** and call `shipOrder(1, "Wholesaler warehouse")`.
+6. Select **Oracle** and call `recordDelivery(1, "Retailer store")`. A delivery
+   may be recorded without an intermediate transit update.
+7. Select **Retailer** and call `confirmReceipt(1)`. Wholesaler receives
+   exactly `0.016 ETH`, and the pool receives `0.0008 ETH`.
 
 ### Retailer sells to Consumer
 
@@ -201,14 +246,33 @@ from a listing in another marketplace.
    - `totalPayment` = `15750000000000000` (`0.01575 ETH`)
 4. Select **Consumer**, enter `15750000000000000` in the VALUE field,
    select `wei`, and call `buyProduct(1, 5)`. This equals `0.01575 ETH`.
-5. Verify the listing is inactive. Retailer receives exactly `0.015 ETH`,
-   and the pool receives `0.00075 ETH`. Consumer pays the purchase transaction
-   fee separately.
+   Reset VALUE to `0`.
+5. Select **Retailer** and call `shipOrder(1, "Retailer store")`.
+6. Select **Consumer** and call `confirmReceipt(1)` without waiting for the
+   oracle. The buyer may confirm any shipped order. Retailer receives exactly
+   `0.015 ETH`, and the pool receives `0.00075 ETH`.
 
 After all three sales, the balance of `DividendPool` should have increased by
-exactly `2050000000000000` wei (`0.00205 ETH`). Each successful purchase must
-also emit the marketplace's `ProductSold` event with the correct seller,
-buyer, quantity, product price, fee, and pool address.
+exactly `2050000000000000` wei (`0.00205 ETH`), and every marketplace balance
+should be `0`. Each order emits an `OrderStatusChanged` event for every status
+change and one `OrderCompleted` event with the correct seller, buyer, quantity,
+product price, fee, pool address, and `autoReleased = false`.
+
+### Access and cancellation checks
+
+These checks use product ID `2` on `ProducerWholesaler` and do not change the
+expected dividend amounts, because every payment is refunded.
+
+1. Select **Producer** and call `listProduct(2, 2, 1000000000000000)`.
+2. Select **Wholesaler**, enter `1050000000000000` in VALUE, select `wei`, and
+   call `buyProduct(2, 1)`. Reset VALUE to `0`. This creates order `2`.
+3. As **Wholesaler**, call `recordInTransit(2, "Hub")`. It must fail with
+   `Only oracle can perform this action`. Call `confirmReceipt(2)`; it must
+   fail with `Order is not on its way`. Call `cancelOrder(2)`; it must fail
+   with `Shipping deadline has not passed`.
+4. Select **Producer** and call `cancelOrder(2)`. Verify `status` = `6`
+   (`Cancelled`), the Wholesaler is refunded `0.00105 ETH`, the listing
+   quantity is back to `2`, and the `ProducerWholesaler` balance is `0`.
 
 ## 7. Close and pay dividend period 1 manually
 
@@ -344,10 +408,46 @@ amount to `DividendPool`, and wait past `nextPeriodCloseAt()`. The terminal
 should report one period-close transaction followed by dividend-batch
 transactions. Verify `payoutCursor() == payoutInvestorCount()` afterward.
 
+For the shipment automation test, keep the oracle running:
+
+1. Select **Wholesaler**, enter `1050000000000000` in VALUE, select `wei`, and
+   call `ProducerWholesaler.buyProduct(2, 1)`. Reset VALUE to `0`. This
+   creates order `3`.
+2. Select **Producer** and call `shipOrder(3, "Producer farm, Kaunas")`.
+   After the block confirmations, the `OpenShipments` sheet should list `PW-3`
+   with status `Shipped`, next step `Pick up from seller` and location
+   `Producer farm, Kaunas`.
+3. In the `Shipments` sheet, add two rows and leave columns D-F empty.
+   `PW-3` is the tracking code of `ProducerWholesaler` order `3`:
+
+   | Tracking Code | Status      | Location                 |
+   | ------------- | ----------- | ------------------------ |
+   | `PW-3`        | `InTransit` | `Logistics hub, Vilnius` |
+   | `PW-3`        | `Delivered` | `Wholesaler warehouse`   |
+
+4. Within about 30 seconds both rows should show `Confirmed` with a
+   transaction hash, and `orders(3)` should have `status` = `4`. Shortly
+   after, `PW-3` should disappear from `OpenShipments`.
+5. Add the row `PW-3`, `InTransit`, `Late update`. It must change to
+   `Rejected: Order is not in transit`. A row with an unknown tracking code,
+   such as `XX-3`, must change to `Rejected: Tracking code must look like ...`.
+6. Do **not** confirm receipt as Wholesaler. About 5 minutes after the
+   delivery, the terminal should report that the payment of order `3` was
+   released after the confirmation window. Verify `status` = `5` and that the
+   Producer received `0.001 ETH`.
+
 After the configured confirmation count, verify these sheets:
 
 - `Investments`: three `TokensPurchased` rows.
-- `ValueChain`: three `ProductSold` rows, one for each marketplace.
+- `ValueChain`: one `OrderCompleted` row per completed order. The three
+  section 6 orders have `Settlement` = `BuyerConfirmed`; order `3` from the
+  automation test has `AutoReleased`. The cancelled order `2` has no row.
+- `ProductTracking`: one row per status change, in order, with the order's
+  tracking code in column B. For example, `PW-1` shows `Paid`, `Shipped`, `InTransit`,
+  `Delivered`, and `Completed` with their locations.
+- `Shipments`: the automation test rows with their oracle status.
+- `OpenShipments`: only orders that are `Shipped` or `InTransit`; after the
+  scenario it is empty.
 - `DividendPeriods`: all manually and automatically closed periods.
 - `DividendPayments`: the expected `DividendPaid` rows.
 - `OracleState`: the latest completely processed confirmed block.
@@ -369,14 +469,19 @@ The deployment passes when all of the following are true:
 
 - Wholesaler deployed `KTUToken`, is administrator of `DividendPool` and
   `TokenSale`, and is the seller in `WholesalerRetailer`.
-- Each marketplace pays the seller the full stated product price and sends
-  an additional fee of 5% of that price, rounded down to whole wei, to the
-  dividend pool.
+- Each purchase is held in the marketplace contract until the buyer confirms
+  receipt or the confirmation window after the recorded delivery ends. Only
+  then is the seller paid the full stated product price and an additional fee
+  of 5% of that price, rounded down to whole wei, sent to the dividend pool.
+- Only the seller can ship an order, only the oracle address can record transit
+  and delivery, and only the buyer can confirm receipt. An unshipped order can
+  be cancelled with a full refund.
 - Unsold KTU tokens in `TokenSale` do not dilute investor dividends.
 - Period 1 allocates dividends to the `100:200:300` KTU token holders in a `1:2:3`
   ratio, with each payout rounded down to whole wei.
 - A token transfer after period 1 affects period 2 but cannot change period 1.
 - `claimDividend` and batch payout cannot pay the same period twice.
 - Only the appropriate administrator or seller can call restricted methods.
-- The oracle closes due periods, completes all batches, writes confirmed
-  events to the correct sheets, and does not duplicate rows after restart.
+- The oracle closes due periods, completes all batches, sends `Shipments`
+  rows on-chain, releases expired delivered orders, writes confirmed events to
+  the correct sheets, and does not duplicate rows after restart.

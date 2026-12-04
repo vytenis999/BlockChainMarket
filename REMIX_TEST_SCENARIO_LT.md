@@ -16,13 +16,13 @@ piniginės priima ETH pervedimus.
 Naudokite penkias toliau nurodytas MetaMask paskyras. Prieš pradėdami
 užsirašykite visą kiekvienos paskyros adresą.
 
-| MetaMask paskyra | Vaidmuo                                                                    | Atsakomybė                                                              |
-| ---------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Producer         | Gamintojas ir KTU žetonų investuotojas                                     | Įdiegia `ProducerWholesaler` ir per ją parduoda                         |
-| Wholesaler       | KTU žetono diegėjas, pardavimo bei fondo administratorius ir didmenininkas | Įdiegia `KTUToken`, `DividendPool`, `TokenSale` ir `WholesalerRetailer` |
-| Retailer         | Mažmenininkas ir KTU žetonų investuotojas                                  | Įdiegia `RetailerConsumer` ir per ją parduoda                           |
-| Consumer         | Vartotojas ir KTU žetonų investuotojas                                     | Perka iš `RetailerConsumer`                                             |
-| Oracle           | Automatizavimo paskyra                                                     | Uždaro dividendų periodus ir vykdo paketines išmokas; sutarčių nediegia |
+| MetaMask paskyra | Vaidmuo                                                                    | Atsakomybė                                                                                        |
+| ---------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Producer         | Gamintojas ir KTU žetonų investuotojas                                     | Įdiegia `ProducerWholesaler` ir per ją parduoda                                                   |
+| Wholesaler       | KTU žetono diegėjas, pardavimo bei fondo administratorius ir didmenininkas | Įdiegia `KTUToken`, `DividendPool`, `TokenSale` ir `WholesalerRetailer`                           |
+| Retailer         | Mažmenininkas ir KTU žetonų investuotojas                                  | Įdiegia `RetailerConsumer` ir per ją parduoda                                                     |
+| Consumer         | Vartotojas ir KTU žetonų investuotojas                                     | Perka iš `RetailerConsumer`                                                                       |
+| Oracle           | Automatizavimo ir kurjerio duomenų paskyra                                 | Fiksuoja siuntų judėjimą, uždaro dividendų periodus ir vykdo paketines išmokas; sutarčių nediegia |
 
 Visose paskyrose turi būti pakankamai Sepolia ETH transakcijų mokesčiams. Producer,
 Wholesaler, Retailer ir Consumer paskyroms taip pat reikės nedidelių žemiau
@@ -46,7 +46,8 @@ kiekį.
 5. ETH priimančioms funkcijoms sumą atskirai įveskite lauke **VALUE** ir
    pasirinkite nurodytą `Wei` arba `Ether` vienetą. Po kiekvieno tokio kvietimo
    grąžinkite **VALUE** į `0`. Prieš kiekvieną diegimą ir ETH nepriimančios
-   funkcijos kvietimą, įskaitant `listProduct`, `transfer`,
+   funkcijos kvietimą, įskaitant `listProduct`, `shipOrder`,
+   `recordInTransit`, `recordDelivery`, `confirmReceipt`, `transfer`,
    `closeDividendPeriod`, `payDividendBatch` ir `claimDividend`, patikrinkite,
    kad **VALUE** yra `0`.
 
@@ -137,8 +138,13 @@ vieną `KTU` žetoną sudaro `1000000000000000000` mažiausių žetono vienetų.
 
 ## 5. Trijų prekyviečių diegimas
 
-Sutartį diegianti paskyra tampa nekintamu jos pardavėju. Kiekvienos sutarties
-konstruktoriui perduokite tik `DIVIDEND_POOL_ADDRESS`.
+Sutartį diegianti paskyra tampa nekintamu jos pardavėju. Kiekvienos prekyvietės
+konstruktoriui perduokite du parametrus: fondo adresą ir **Oracle paskyros
+adresą**, kuris vienintelis gali fiksuoti siuntos judėjimą.
+
+```text
+DIVIDEND_POOL_ADDRESS,ORACLE_ADDRESS
+```
 
 1. Pasirinkite **Producer** ir įdiekite `ProducerWholesaler`. Išsaugokite adresą
    kaip `PRODUCER_WHOLESALER_ADDRESS`. Patikrinkite, kad `producer()` yra
@@ -149,12 +155,35 @@ konstruktoriui perduokite tik `DIVIDEND_POOL_ADDRESS`.
 3. Pasirinkite **Retailer** ir įdiekite `RetailerConsumer`. Išsaugokite adresą
    kaip `RETAILER_CONSUMER_ADDRESS`. Patikrinkite, kad `retailer()` yra Retailer.
 4. Visose trijose sutartyse patikrinkite, kad `dividendPool()` grąžina
-   `DIVIDEND_POOL_ADDRESS`, o `DIVIDEND_FEE_PERCENT()` grąžina `5`.
+   `DIVIDEND_POOL_ADDRESS`, `oracle()` grąžina Oracle adresą,
+   `DIVIDEND_FEE_PERCENT()` grąžina `5`, `SHIPPING_DEADLINE()` grąžina `600`,
+   o `CONFIRMATION_WINDOW()` grąžina `300`.
 
 ## 6. Realus tiekimo grandinės scenarijus
 
 Visuose etapuose naudokite produkto ID `1`. Vienoje prekyvietėje sukurtas
-pasiūlymas nepriklauso nuo pasiūlymo kitoje prekyvietėje.
+pasiūlymas nepriklauso nuo pasiūlymo kitoje prekyvietėje. Kiekviena prekyvietė
+savo užsakymus numeruoja nuo `1`, todėl pirmasis užsakymas kiekvienoje
+toliau aprašytoje prekyvietėje turi ID `1`.
+
+Šiame skyriuje oracle procesą laikykite sustabdytą. **Oracle** paskyra
+`recordInTransit` ir `recordDelivery` iškviečia rankiniu būdu per Remix;
+10 skyriuje tie patys veiksmai tikrinami per oracle ir `Shipments` lapą.
+
+Tekstinius parametrus, pavyzdžiui, vietas, Remix lauke būtina rašyti
+dvigubose kabutėse, nes Remix įvestį skaido pagal kablelius. Pavyzdžiui,
+`shipOrder` laukui įveskite `1, "Producer farm, Kaunas"`.
+
+`orders(orderId)` lauką `status` grąžina skaičiumi:
+
+| Skaičius | Būsena      |
+| -------: | ----------- |
+|      `1` | `Paid`      |
+|      `2` | `Shipped`   |
+|      `3` | `InTransit` |
+|      `4` | `Delivered` |
+|      `5` | `Completed` |
+|      `6` | `Cancelled` |
 
 ### Gamintojas parduoda didmenininkui
 
@@ -174,10 +203,22 @@ pasiūlymas nepriklauso nuo pasiūlymo kitoje prekyvietėje.
    - `totalPayment` = `10500000000000000` (`0.0105 ETH`)
 5. Pasirinkite **Wholesaler**, į VALUE lauką įveskite
    `10500000000000000`, pasirinkite `wei` ir iškvieskite
-   `buyProduct(1, 10)`. Tai atitinka `0.0105 ETH`.
-6. Patikrinkite, kad pasiūlymo kiekis yra `0`, o `active = false`. Producer
-   gauna tiksliai `0.01 ETH`, o fondas gauna `0.0005 ETH`. Pirkimo
-   transakcijos mokestį atskirai moka Wholesaler.
+   `buyProduct(1, 10)`. Tai atitinka `0.0105 ETH`. Grąžinkite VALUE į `0`.
+6. Patikrinkite, kad apmokėjimas laikomas sutartyje:
+   - `orderCount()` = `1`, o `orders(1)` rodo pirkėją Wholesaler, kiekį `10`
+     ir `status` = `1` (`Paid`)
+   - pasiūlymo kiekis yra `0`, o `active = false`
+   - `ProducerWholesaler` sutarties likutis yra `0.0105 ETH`; Producer ir
+     `DividendPool` likučiai **nepasikeitė**
+7. Pasirinkite **Producer** ir iškvieskite
+   `shipOrder(1, "Producer farm, Kaunas")`. Patikrinkite, kad `status` = `2`.
+8. Pasirinkite **Oracle** ir iškvieskite
+   `recordInTransit(1, "Logistics hub, Vilnius")`. Patikrinkite, kad
+   `status` = `3`. Tada iškvieskite `recordDelivery(1, "Wholesaler warehouse")`
+   ir patikrinkite, kad `status` = `4`, o `deliveredAt` nėra `0`.
+9. Pasirinkite **Wholesaler** ir iškvieskite `confirmReceipt(1)`. Patikrinkite,
+   kad `status` = `5`. Producer gauna tiksliai `0.01 ETH`, fondas gauna
+   `0.0005 ETH`, o `ProducerWholesaler` likutis vėl yra `0`.
 
 ### Didmenininkas parduoda mažmenininkui
 
@@ -195,10 +236,14 @@ pasiūlymas nepriklauso nuo pasiūlymo kitoje prekyvietėje.
    - `totalPayment` = `16800000000000000` (`0.0168 ETH`)
 4. Pasirinkite **Retailer**, į VALUE lauką įveskite
    `16800000000000000`, pasirinkite `wei` ir iškvieskite
-   `buyProduct(1, 8)`. Tai atitinka `0.0168 ETH`.
-5. Patikrinkite, kad pasiūlymas nebeaktyvus. Wholesaler gauna tiksliai
-   `0.016 ETH`, o fondas gauna `0.0008 ETH`. Pirkimo transakcijos mokestį
-   atskirai moka Retailer.
+   `buyProduct(1, 8)`. Tai atitinka `0.0168 ETH`. Grąžinkite VALUE į `0`.
+   Patikrinkite, kad `orders(1)` turi `status` = `1`, o Wholesaler dar
+   negavo apmokėjimo.
+5. Pasirinkite **Wholesaler** ir iškvieskite `shipOrder(1, "Wholesaler warehouse")`.
+6. Pasirinkite **Oracle** ir iškvieskite `recordDelivery(1, "Retailer store")`.
+   Pristatymą galima užfiksuoti ir be tarpinio judėjimo įrašo.
+7. Pasirinkite **Retailer** ir iškvieskite `confirmReceipt(1)`. Wholesaler
+   gauna tiksliai `0.016 ETH`, o fondas gauna `0.0008 ETH`.
 
 ### Mažmenininkas parduoda vartotojui
 
@@ -216,15 +261,36 @@ pasiūlymas nepriklauso nuo pasiūlymo kitoje prekyvietėje.
    - `totalPayment` = `15750000000000000` (`0.01575 ETH`)
 4. Pasirinkite **Consumer**, į VALUE lauką įveskite
    `15750000000000000`, pasirinkite `wei` ir iškvieskite
-   `buyProduct(1, 5)`. Tai atitinka `0.01575 ETH`.
-5. Patikrinkite, kad pasiūlymas nebeaktyvus. Retailer gauna tiksliai
-   `0.015 ETH`, o fondas gauna `0.00075 ETH`. Pirkimo transakcijos mokestį
-   atskirai moka Consumer.
+   `buyProduct(1, 5)`. Tai atitinka `0.01575 ETH`. Grąžinkite VALUE į `0`.
+5. Pasirinkite **Retailer** ir iškvieskite `shipOrder(1, "Retailer store")`.
+6. Pasirinkite **Consumer** ir iškvieskite `confirmReceipt(1)` nelaukdami
+   oracle. Pirkėjas gali patvirtinti bet kurį išsiųstą užsakymą. Retailer
+   gauna tiksliai `0.015 ETH`, o fondas gauna `0.00075 ETH`.
 
 Po visų trijų pardavimų `DividendPool` likutis turi būti padidėjęs tiksliai
-`2050000000000000` wei (`0.00205 ETH`). Kiekvienas sėkmingas pirkimas taip pat
-turi išleisti atitinkamos prekyvietės `ProductSold` įvykį su teisingais
-pardavėjo, pirkėjo, kiekio, produkto kainos, mokesčio ir fondo adreso duomenimis.
+`2050000000000000` wei (`0.00205 ETH`), o visų prekyviečių likučiai turi būti
+`0`. Kiekvienas užsakymas kiekvieną būsenos pasikeitimą pažymi
+`OrderStatusChanged` įvykiu ir išleidžia vieną `OrderCompleted` įvykį su
+teisingais pardavėjo, pirkėjo, kiekio, produkto kainos, mokesčio, fondo adreso
+duomenimis ir `autoReleased = false`.
+
+### Prieigos ir atšaukimo patikra
+
+Šioje patikroje naudojamas produkto ID `2` `ProducerWholesaler` sutartyje.
+Tikėtinos dividendų sumos nesikeičia, nes visi mokėjimai grąžinami.
+
+1. Pasirinkite **Producer** ir iškvieskite `listProduct(2, 2, 1000000000000000)`.
+2. Pasirinkite **Wholesaler**, į VALUE įveskite `1050000000000000`, pasirinkite
+   `wei` ir iškvieskite `buyProduct(2, 1)`. Grąžinkite VALUE į `0`. Taip
+   sukuriamas užsakymas `2`.
+3. Būdami **Wholesaler**, iškvieskite `recordInTransit(2, "Hub")`. Kvietimas turi
+   nepavykti su `Only oracle can perform this action`. Iškvieskite
+   `confirmReceipt(2)`; jis turi nepavykti su `Order is not on its way`.
+   Iškvieskite `cancelOrder(2)`; jis turi nepavykti su
+   `Shipping deadline has not passed`.
+4. Pasirinkite **Producer** ir iškvieskite `cancelOrder(2)`. Patikrinkite, kad
+   `status` = `6` (`Cancelled`), Wholesaler atgavo `0.00105 ETH`, pasiūlymo
+   kiekis vėl yra `2`, o `ProducerWholesaler` likutis yra `0`.
 
 ## 7. Rankinis pirmojo dividendų periodo uždarymas ir išmokėjimas
 
@@ -366,10 +432,47 @@ Terminale turi būti parodyta viena periodo uždarymo transakcija ir po jos
 dividendų paketų transakcijos. Tada patikrinkite, kad
 `payoutCursor() == payoutInvestorCount()`.
 
+Siuntų automatizavimo testui oracle palikite veikiantį:
+
+1. Pasirinkite **Wholesaler**, į VALUE įveskite `1050000000000000`, pasirinkite
+   `wei` ir iškvieskite `ProducerWholesaler.buyProduct(2, 1)`. Grąžinkite VALUE
+   į `0`. Taip sukuriamas užsakymas `3`.
+2. Pasirinkite **Producer** ir iškvieskite `shipOrder(3, "Producer farm, Kaunas")`.
+   Praėjus blokų patvirtinimams, `OpenShipments` lape turi atsirasti `PW-3`
+   su būsena `Shipped`, kitu žingsniu `Pick up from seller` ir vieta
+   `Producer farm, Kaunas`.
+3. `Shipments` lape pridėkite dvi eilutes, D-F stulpelius palikite tuščius.
+   `PW-3` yra `ProducerWholesaler` užsakymo `3` sekimo kodas:
+
+   | Tracking Code | Status      | Location                 |
+   | ------------- | ----------- | ------------------------ |
+   | `PW-3`        | `InTransit` | `Logistics hub, Vilnius` |
+   | `PW-3`        | `Delivered` | `Wholesaler warehouse`   |
+
+4. Maždaug per 30 sekundžių abiejose eilutėse turi atsirasti `Confirmed` ir
+   transakcijos maišos reikšmė, o `orders(3)` turi rodyti `status` = `4`.
+   Netrukus `PW-3` turi dingti iš `OpenShipments`.
+5. Pridėkite eilutę `PW-3`, `InTransit`, `Late update`. Ji turi pasikeisti į
+   `Rejected: Order is not in transit`. Eilutė su nežinomu sekimo kodu,
+   pavyzdžiui, `XX-3`, turi pasikeisti į `Rejected: Tracking code must look like ...`.
+6. **Nepatvirtinkite** gavimo Wholesaler paskyra. Praėjus maždaug 5 minutėms po
+   pristatymo, terminale turi būti pranešta, kad užsakymo `3` apmokėjimas
+   išmokėtas pasibaigus patvirtinimo laikui. Patikrinkite, kad `status` = `5`,
+   o Producer gavo `0.001 ETH`.
+
 Praėjus nustatytam patvirtinimų skaičiui, patikrinkite šiuos lapus:
 
 - `Investments`: trys `TokensPurchased` įrašai.
-- `ValueChain`: trys `ProductSold` įrašai, po vieną iš kiekvienos prekyvietės.
+- `ValueChain`: po vieną `OrderCompleted` įrašą kiekvienam užbaigtam
+  užsakymui. Trijų 6 skyriaus užsakymų `Settlement` = `BuyerConfirmed`;
+  automatizavimo testo užsakymo `3` – `AutoReleased`. Atšauktas užsakymas `2`
+  įrašo neturi.
+- `ProductTracking`: po vieną įrašą kiekvienam būsenos pasikeitimui iš eilės,
+  B stulpelyje – užsakymo sekimo kodas. Pavyzdžiui, `PW-1` rodo `Paid`, `Shipped`,
+  `InTransit`, `Delivered` ir `Completed` su vietomis.
+- `Shipments`: automatizavimo testo eilutės su oracle būsena.
+- `OpenShipments`: tik `Shipped` arba `InTransit` užsakymai; scenarijui
+  pasibaigus lapas tuščias.
 - `DividendPeriods`: visi rankiniu ir automatiniu būdu uždaryti periodai.
 - `DividendPayments`: tikėtini `DividendPaid` įrašai.
 - `OracleState`: paskutinis visiškai apdorotas patvirtintas blokas.
@@ -393,9 +496,14 @@ Diegimas laikomas sėkmingu, kai tenkinamos visos šios sąlygos:
 
 - Wholesaler įdiegė `KTUToken`, yra `DividendPool` ir `TokenSale`
   administratorius bei `WholesalerRetailer` pardavėjas.
-- Kiekviena prekyvietė perveda pardavėjui visą nurodytą produkto kainą, o
-  papildomą 5 % produkto kainos mokestį, suapvalintą žemyn iki sveikojo wei
-  skaičiaus, siunčia į dividendų fondą.
+- Kiekvieno pirkimo apmokėjimas laikomas prekyvietės sutartyje, kol pirkėjas
+  patvirtina gavimą arba pasibaigia patvirtinimo laikas po užfiksuoto
+  pristatymo. Tik tada pardavėjui pervedama visa nurodyta produkto kaina, o
+  papildomas 5 % produkto kainos mokestis, suapvalintas žemyn iki sveikojo wei
+  skaičiaus, siunčiamas į dividendų fondą.
+- Užsakymą išsiųsti gali tik pardavėjas, judėjimą ir pristatymą užfiksuoti –
+  tik oracle adresas, o gavimą patvirtinti – tik pirkėjas. Neišsiųstą užsakymą
+  galima atšaukti grąžinant visą sumą.
 - `TokenSale` laikomi neparduoti KTU žetonai nemažina investuotojų dividendų dalies.
 - Pirmajame periode `100:200:300` KTU žetonų turėtojams dividendai paskirstomi
   santykiu `1:2:3`, kiekvieną išmoką suapvalinant žemyn iki sveikojo wei skaičiaus.
@@ -405,6 +513,7 @@ Diegimas laikomas sėkmingu, kai tenkinamos visos šios sąlygos:
   periodo dividendų.
 - Apribotas funkcijas gali iškviesti tik atitinkamas administratorius arba
   pardavėjas.
-- Oracle uždaro pasibaigusius periodus, užbaigia visus išmokų paketus, įrašo
-  patvirtintus įvykius į tinkamus lapus ir po paleidimo iš naujo nedubliuoja
-  įrašų.
+- Oracle uždaro pasibaigusius periodus, užbaigia visus išmokų paketus, perduoda
+  `Shipments` eilutes į blokų grandinę, išmoka pasibaigusio laukimo pristatytų
+  užsakymų apmokėjimus, įrašo patvirtintus įvykius į tinkamus lapus ir po
+  paleidimo iš naujo nedubliuoja įrašų.
