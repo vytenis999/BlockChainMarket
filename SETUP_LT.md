@@ -62,9 +62,11 @@ Dabartinis projektas sutartis lokaliai kompiliuoja su Hardhat, tačiau į Sepoli
 6. Įdiekite `TokenSale`, perduodami `KTUToken` adresą ir vieno sveiko KTU žetono kainą wei vienetais.
 7. Iškvieskite `DividendPool.setTokenSale`, perduodami `TokenSale` adresą. Tai galima padaryti tik vieną kartą.
 8. Perveskite investuotojams parduoti skirtą KTU žetonų kiekį į `TokenSale` adresą.
-9. Iš gamintojo paskyros įdiekite `ProducerWholesaler`, perduodami `DividendPool` adresą.
-10. Iš didmenininko paskyros įdiekite `WholesalerRetailer`, perduodami `DividendPool` adresą.
-11. Iš mažmenininko paskyros įdiekite `RetailerConsumer`, perduodami `DividendPool` adresą.
+9. Iš gamintojo paskyros įdiekite `ProducerWholesaler`, perduodami `DividendPool` adresą ir **Oracle paskyros adresą**: `DIVIDEND_POOL_ADDRESS,ORACLE_ADDRESS`.
+10. Iš didmenininko paskyros įdiekite `WholesalerRetailer` su tais pačiais dviem parametrais.
+11. Iš mažmenininko paskyros įdiekite `RetailerConsumer` su tais pačiais dviem parametrais.
+
+Diegianti paskyra tampa prekybos sutarties pardavėju, o antrasis parametras yra vienintelis adresas, galintis fiksuoti siuntos judėjimą (`recordInTransit`, `recordDelivery`). Nurodykite paskyros, kurios privatus raktas įrašomas į `ORACLE_PRIVATE_KEY`, adresą. Abi reikšmės nustatomos diegimo metu; norint vėliau naudoti kitą oracle, prekybos sutartis reikia įdiegti iš naujo.
 
 Oracle konfigūracijai išsaugokite:
 
@@ -212,15 +214,45 @@ Polling Sepolia events with 6 block confirmations.
 
 Skaičiuoklėje bus sukurti šie lapai:
 
-| Lapas              | Turinys                                     |
-| ------------------ | ------------------------------------------- |
-| `ValueChain`       | Trijų prekyviečių `ProductSold` įvykiai.    |
-| `Investments`      | `TokensPurchased` įvykiai.                  |
-| `DividendPeriods`  | Uždaryti periodai ir jų momentinės kopijos. |
-| `DividendPayments` | Sėkmingų ir atidėtų dividendų įvykiai.      |
-| `OracleState`      | Paskutinis visiškai apdorotas blokas.       |
+| Lapas              | Turinys                                                                                                              |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `ValueChain`       | Užbaigti pardavimai (`OrderCompleted` įvykiai): pardavėjui ir `DividendPool` sumokėta.                               |
+| `ProductTracking`  | Kiekvienas užsakymo būsenos pasikeitimas (`OrderStatusChanged` įvykiai) su vieta: prekės kelias.                     |
+| `Shipments`        | **Įvestis** kurjerio duomenims, kuriuos oracle perduoda į blokų grandinę (žr. toliau).                               |
+| `OpenShipments`    | Kurjerio darbų sąrašas: išsiųsti, bet dar nepristatyti užsakymai su sekimo kodais. Jį perrašo oracle; neredaguokite. |
+| `Investments`      | `TokensPurchased` įvykiai.                                                                                           |
+| `DividendPeriods`  | Uždaryti periodai ir jų momentinės kopijos.                                                                          |
+| `DividendPayments` | Sėkmingų ir atidėtų dividendų įvykiai.                                                                               |
+| `OracleState`      | Paskutinis visiškai apdorotas blokas.                                                                                |
 
-Kad stebėjimas veiktų nuolat, palikite terminalo procesą įjungtą. Jį sustabdysite paspaudę `Ctrl+C`. Procesą galima saugiai paleisti iš naujo: oracle tęs darbą nuo `OracleState`, o unikalūs įvykių ID apsaugo nuo pasikartojančių eilučių.
+### Siuntos judėjimo fiksavimas per `Shipments` lapą
+
+Pardavėjui iškvietus `shipOrder`, užsakymas su sekimo kodu atsiranda `OpenShipments` lape:
+
+| Stulpelis | Reikšmė                                                                    |
+| --------- | -------------------------------------------------------------------------- |
+| A         | Sekimo kodas, kurį reikia įvesti `Shipments` lape                          |
+| B         | Dabartinė būsena: `Shipped` (pas pardavėją) arba `InTransit` (pas kurjerį) |
+| C         | Kitas žingsnis: `Pick up from seller` arba `Deliver to buyer`              |
+| D         | Paskutinė pardavėjo ar kurjerio nurodyta vieta                             |
+| E         | Kada užsakymas pasiekė dabartinę būseną                                    |
+| F-J       | Etapas, prekės ID, kiekis, pardavėjo ir pirkėjo adresai                    |
+
+Oracle šį lapą perrašo kaskart užfiksavęs naują užsakymo būseną, todėl pristatytas užsakymas iš jo dingsta netrukus po pristatymo (praėjus nustatytam blokų patvirtinimų skaičiui). Seniausios siuntos rodomos pirmos.
+
+Norėdami pranešti apie judėjimą, naujoje `Shipments` eilutėje užpildykite A-C stulpelius:
+
+| Stulpelis | Reikšmė                                                                                    |
+| --------- | ------------------------------------------------------------------------------------------ |
+| A         | Sekimo kodas: `PW-<užsakymo ID>`, `WR-<užsakymo ID>` arba `RC-<užsakymo ID>`, pvz., `PW-2` |
+| B         | `InTransit` arba `Delivered`                                                               |
+| C         | Vieta, 1-100 simbolių, pavyzdžiui, `Logistikos centras, Vilnius`                           |
+
+Etapo kodas nurodo prekybos sutartį (`PW` = `ProducerWholesaler`, `WR` = `WholesalerRetailer`, `RC` = `RetailerConsumer`), nes kiekviena prekybos sutartis užsakymus numeruoja nuo 1. Kiekvieno užsakymo sekimo kodas taip pat matomas `ProductTracking` lape.
+
+D-F stulpelius palikite tuščius. Kas 15 sekundžių oracle iš savo piniginės išsiunčia atitinkamą transakciją ir užpildo D (`Submitted`, `Confirmed` arba `Rejected: <priežastis>`), E (transakcijos maišos reikšmė) ir F (laikas) stulpelius. Atmesta eilutė nekartojama; pataisytas reikšmes įrašykite naujoje eilutėje. Oracle taip pat išmoka apmokėjimą už kiekvieną pristatytą užsakymą, kurio pirkėjas per 5 minučių patvirtinimo laiką nepatvirtino gavimo.
+
+Kad stebėjimas veiktų nuolat, palikite terminalo procesą įjungtą. Jį sustabdysite paspaudę `Ctrl+C`. Procesą galima saugiai paleisti iš naujo: oracle tęs darbą nuo `OracleState`, o unikalūs įvykių ID apsaugo nuo pasikartojančių eilučių. Vienu metu leiskite tik vieną oracle procesą.
 
 ## 9. Problemų sprendimas
 

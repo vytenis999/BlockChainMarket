@@ -6,17 +6,10 @@ import {MarketplaceBase} from "./MarketplaceBase.sol";
 contract ProducerWholesaler is MarketplaceBase {
     address public immutable producer;
 
-    event ProductSold(
-        uint256 indexed productId,
-        address indexed producer,
-        address indexed wholesaler,
-        uint256 quantity,
-        uint256 totalPrice,
-        uint256 dividendFee,
-        address dividendPool
-    );
-
-    constructor(address payable _dividendPool) MarketplaceBase(_dividendPool) {
+    constructor(
+        address payable _dividendPool,
+        address _oracle
+    ) MarketplaceBase(_dividendPool, _oracle) {
         producer = msg.sender;
     }
 
@@ -25,26 +18,6 @@ contract ProducerWholesaler is MarketplaceBase {
         uint256 _newPriceWei
     ) external {
         _setUnitPrice(_productId, _newPriceWei);
-    }
-
-    function buyProduct(
-        uint256 _productId,
-        uint256 _quantity
-    ) external payable {
-        (uint256 totalPrice, uint256 dividendFee) = _buyProduct(
-            _productId,
-            _quantity
-        );
-
-        emit ProductSold(
-            _productId,
-            producer,
-            msg.sender,
-            _quantity,
-            totalPrice,
-            dividendFee,
-            dividendPool
-        );
     }
 
     function _seller() internal view override returns (address) {
@@ -60,9 +33,5 @@ contract ProducerWholesaler is MarketplaceBase {
 
     function _requireValidBuyer() internal view override {
         require(msg.sender != producer, "Producer cannot buy own product");
-    }
-
-    function _revertSellerPaymentFailed() internal pure override {
-        revert("Producer payment failed");
     }
 }

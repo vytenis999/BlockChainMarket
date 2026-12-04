@@ -62,9 +62,11 @@ The current project compiles locally with Hardhat but deploys to Sepolia manuall
 6. Deploy `TokenSale`, passing the `KTUToken` address and the price of one whole KTU token in wei.
 7. Call `DividendPool.setTokenSale`, passing the `TokenSale` address. This can be done only once.
 8. Transfer the KTU token inventory intended for investors to the `TokenSale` address.
-9. Deploy `ProducerWholesaler` from the producer account, passing the `DividendPool` address.
-10. Deploy `WholesalerRetailer` from the wholesaler account, passing the `DividendPool` address.
-11. Deploy `RetailerConsumer` from the retailer account, passing the `DividendPool` address.
+9. Deploy `ProducerWholesaler` from the producer account, passing the `DividendPool` address and the **Oracle account address**: `DIVIDEND_POOL_ADDRESS,ORACLE_ADDRESS`.
+10. Deploy `WholesalerRetailer` from the wholesaler account with the same two arguments.
+11. Deploy `RetailerConsumer` from the retailer account with the same two arguments.
+
+The deploying account becomes the marketplace's seller, and the second argument is the only address allowed to record shipment movement (`recordInTransit`, `recordDelivery`). Use the address of the account whose private key goes into `ORACLE_PRIVATE_KEY`. Both values are fixed at deployment; using a different oracle later requires redeploying the marketplaces.
 
 Record these values for the oracle:
 
@@ -212,15 +214,47 @@ Polling Sepolia events with 6 block confirmations.
 
 The spreadsheet will contain these tabs:
 
-| Sheet              | Contents                                                   |
-| ------------------ | ---------------------------------------------------------- |
-| `ValueChain`       | `ProductSold` events from the three marketplaces.          |
-| `Investments`      | `TokensPurchased` events.                                  |
-| `DividendPeriods`  | Closed periods and their snapshots.                        |
-| `DividendPayments` | Successful and deferred dividend events.                   |
-| `OracleState`      | Event identifiers and the last completely processed block. |
+| Sheet              | Contents                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `ValueChain`       | Completed sales (`OrderCompleted` events): the seller and `DividendPool` have been paid.                                       |
+| `ProductTracking`  | Every order status change (`OrderStatusChanged` events) with its location: the product journey.                                |
+| `Shipments`        | **Input** for courier updates that the oracle sends on-chain (see below).                                                      |
+| `OpenShipments`    | The courier's worklist: orders shipped but not yet delivered, with their tracking codes. Rewritten by the oracle; do not edit. |
+| `Investments`      | `TokensPurchased` events.                                                                                                      |
+| `DividendPeriods`  | Closed periods and their snapshots.                                                                                            |
+| `DividendPayments` | Successful and deferred dividend events.                                                                                       |
+| `OracleState`      | The last completely processed block.                                                                                           |
 
-Keep the terminal process running for continuous monitoring. Stop it with `Ctrl+C`. Restarting is safe: the oracle resumes from `OracleState`, and event IDs prevent duplicate rows.
+### Record shipment movement through the `Shipments` sheet
+
+After the seller has called `shipOrder`, the order appears in the `OpenShipments` sheet with its tracking code:
+
+| Column | Value                                                                         |
+| ------ | ----------------------------------------------------------------------------- |
+| A      | Tracking code to enter in `Shipments`                                         |
+| B      | Current status: `Shipped` (with the seller) or `InTransit` (with the courier) |
+| C      | Next step: `Pick up from seller` or `Deliver to buyer`                        |
+| D      | Last location reported by the seller or courier                               |
+| E      | When the order reached its current status                                     |
+| F-J    | Stage, product ID, quantity, seller address and buyer address                 |
+
+The oracle rewrites this sheet whenever it records a new order status, so an order disappears from it shortly after it is delivered (after the configured block confirmations). Oldest shipments are listed first.
+
+To report a movement, fill in columns A-C of a new `Shipments` row:
+
+| Column | Value                                                                           |
+| ------ | ------------------------------------------------------------------------------- |
+| A      | Tracking code: `PW-<order ID>`, `WR-<order ID>` or `RC-<order ID>`, e.g. `PW-2` |
+| B      | `InTransit` or `Delivered`                                                      |
+| C      | Location, 1-100 characters, for example `Logistics hub, Vilnius`                |
+
+The prefix selects the marketplace (`PW` = `ProducerWholesaler`, `WR` = `WholesalerRetailer`, `RC` = `RetailerConsumer`), because each marketplace numbers its orders from 1. Every order's tracking code is also shown in the `ProductTracking` sheet.
+
+Leave columns D-F empty. Every 15 seconds the oracle sends the matching transaction from its wallet and fills in D (`Submitted`, `Confirmed`, or `Rejected: <reason>`), E (transaction hash) and F (time). A rejected row is never retried; enter the corrected values in a new row. The oracle also releases the payment of every delivered order whose buyer has not confirmed receipt within the 5-minute confirmation window.
+
+If the oracle logs `expects oracle 0x..., but ORACLE_PRIVATE_KEY belongs to 0x...`, the marketplaces were deployed with a different oracle address and will reject its shipment updates.
+
+Keep the terminal process running for continuous monitoring. Stop it with `Ctrl+C`. Restarting is safe: the oracle resumes from `OracleState`, and event IDs prevent duplicate rows. Run only one oracle process at a time.
 
 ## 9. Troubleshooting
 

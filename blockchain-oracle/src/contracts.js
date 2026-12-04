@@ -1,15 +1,37 @@
 const { ethers } = require("ethers");
 
-const producerWholesalerAbi = [
-  "event ProductSold(uint256 indexed productId, address indexed producer, address indexed wholesaler, uint256 quantity, uint256 totalPrice, uint256 dividendFee, address dividendPool)",
+const orderStatusNames = [
+  "None",
+  "Paid",
+  "Shipped",
+  "InTransit",
+  "Delivered",
+  "Completed",
+  "Cancelled",
 ];
 
-const wholesalerRetailerAbi = [
-  "event ProductSold(uint256 indexed productId, address indexed wholesaler, address indexed retailer, uint256 quantity, uint256 totalPrice, uint256 dividendFee, address dividendPool)",
-];
 
-const retailerConsumerAbi = [
-  "event ProductSold(uint256 indexed productId, address indexed retailer, address indexed consumer, uint256 quantity, uint256 totalPrice, uint256 dividendFee, address dividendPool)",
+const stageTrackingPrefixes = {
+  ProducerWholesaler: "PW",
+  WholesalerRetailer: "WR",
+  RetailerConsumer: "RC",
+};
+
+function formatTrackingCode(stage, orderId) {
+  return `${stageTrackingPrefixes[stage]}-${orderId}`;
+}
+
+const marketplaceAbi = [
+  "event OrderStatusChanged(uint256 indexed orderId, uint256 indexed productId, address indexed buyer, address seller, uint256 quantity, uint8 status, string location)",
+  "event OrderCompleted(uint256 indexed orderId, uint256 indexed productId, address indexed buyer, address seller, uint256 quantity, uint256 productPrice, uint256 dividendFee, address dividendPool, bool autoReleased)",
+  "function oracle() view returns (address)",
+  "function orderCount() view returns (uint256)",
+  "function orders(uint256 orderId) view returns (uint256 productId, uint256 quantity, uint256 productPrice, uint256 dividendFee, address buyer, uint8 status, uint64 createdAt, uint64 deliveredAt)",
+  "function CONFIRMATION_WINDOW() view returns (uint256)",
+  "function MAX_LOCATION_LENGTH() view returns (uint256)",
+  "function recordInTransit(uint256 orderId, string location)",
+  "function recordDelivery(uint256 orderId, string location)",
+  "function releaseExpiredOrder(uint256 orderId)",
 ];
 
 const tokenSaleAbi = [
@@ -65,21 +87,21 @@ async function createReadContracts(config, provider, logger = console) {
     producerWholesaler: createOptionalContract({
       address: config.producerWholesalerAddress,
       variableName: "PRODUCER_WHOLESALER_ADDRESS",
-      abi: producerWholesalerAbi,
+      abi: marketplaceAbi,
       runner: provider,
       logger,
     }),
     wholesalerRetailer: createOptionalContract({
       address: config.wholesalerRetailerAddress,
       variableName: "WHOLESALER_RETAILER_ADDRESS",
-      abi: wholesalerRetailerAbi,
+      abi: marketplaceAbi,
       runner: provider,
       logger,
     }),
     retailerConsumer: createOptionalContract({
       address: config.retailerConsumerAddress,
       variableName: "RETAILER_CONSUMER_ADDRESS",
-      abi: retailerConsumerAbi,
+      abi: marketplaceAbi,
       runner: provider,
       logger,
     }),
@@ -115,4 +137,7 @@ async function createTokenContract(dividendPool, provider) {
 module.exports = {
   createReadContracts,
   createTokenContract,
+  formatTrackingCode,
+  orderStatusNames,
+  stageTrackingPrefixes,
 };
