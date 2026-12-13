@@ -1,11 +1,9 @@
 const { orderStatusNames } = require("./contracts");
 
-
 const nextSteps = {
   Shipped: "Pick up from seller",
   InTransit: "Deliver to buyer",
 };
-
 
 const column = {
   trackingCode: 1,
@@ -18,17 +16,28 @@ const column = {
   location: 9,
   statusChangedAt: 10,
   blockNumber: 12,
+  eventId: 13,
 };
 
+function eventContractAddress(row) {
+  return (row[column.eventId] ?? "").split(":")[0].trim().toLowerCase();
+}
 
-function buildOpenShipments(trackingRows) {
+function buildOpenShipments(trackingRows, marketplaceAddresses) {
   const latest = new Map();
+  const activeAddresses = marketplaceAddresses
+    ? new Set(marketplaceAddresses.map((address) => address.toLowerCase()))
+    : null;
 
   trackingRows.forEach((row, rowIndex) => {
     const trackingCode = (row[column.trackingCode] ?? "").trim();
     const rank = orderStatusNames.indexOf(row[column.status]);
 
     if (trackingCode === "" || rank < 0) {
+      return;
+    }
+
+    if (activeAddresses && !activeAddresses.has(eventContractAddress(row))) {
       return;
     }
 
@@ -70,7 +79,11 @@ function buildOpenShipments(trackingRows) {
     ]);
 }
 
-function createOpenShipmentsTracker({ store, logger = console }) {
+function createOpenShipmentsTracker({
+  store,
+  marketplaceAddresses,
+  logger = console,
+}) {
   let lastWritten = null;
   let isRefreshing = false;
   let refreshAgain = false;
@@ -89,6 +102,7 @@ function createOpenShipmentsTracker({ store, logger = console }) {
 
         const openShipments = buildOpenShipments(
           await store.loadProductTrackingRows(),
+          marketplaceAddresses,
         );
         const serialized = JSON.stringify(openShipments);
 
@@ -101,6 +115,7 @@ function createOpenShipmentsTracker({ store, logger = console }) {
         }
       } while (refreshAgain);
     } catch (error) {
+      lastWritten = null;
       logger.error(
         "Failed to update OpenShipments:",
         error.shortMessage ?? error.message,

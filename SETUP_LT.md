@@ -220,6 +220,8 @@ Skaičiuoklėje bus sukurti šie lapai:
 | `ProductTracking`  | Kiekvienas užsakymo būsenos pasikeitimas (`OrderStatusChanged` įvykiai) su vieta: prekės kelias.                     |
 | `Shipments`        | **Įvestis** kurjerio duomenims, kuriuos oracle perduoda į blokų grandinę (žr. toliau).                               |
 | `OpenShipments`    | Kurjerio darbų sąrašas: išsiųsti, bet dar nepristatyti užsakymai su sekimo kodais. Jį perrašo oracle; neredaguokite. |
+
+`OpenShipments` lape rodomi tik `.env` nurodytų prekybos sutarčių adresų užsakymai, todėl ankstesnio diegimo sekimo kodai (kurie taip pat prasideda nuo `PW-1`) nesusimaišo. Jei lape jau yra eilučių senesniu stulpelių išdėstymu, oracle jį pervadina į `<Lapas>_legacy_<laikas>` ir sukuria naują lapą su dabartiniais stulpeliais.
 | `Investments`      | `TokensPurchased` įvykiai.                                                                                           |
 | `DividendPeriods`  | Uždaryti periodai ir jų momentinės kopijos.                                                                          |
 | `DividendPayments` | Sėkmingų ir atidėtų dividendų įvykiai.                                                                               |
@@ -250,7 +252,7 @@ Norėdami pranešti apie judėjimą, naujoje `Shipments` eilutėje užpildykite 
 
 Etapo kodas nurodo prekybos sutartį (`PW` = `ProducerWholesaler`, `WR` = `WholesalerRetailer`, `RC` = `RetailerConsumer`), nes kiekviena prekybos sutartis užsakymus numeruoja nuo 1. Kiekvieno užsakymo sekimo kodas taip pat matomas `ProductTracking` lape.
 
-D-F stulpelius palikite tuščius. Kas 15 sekundžių oracle iš savo piniginės išsiunčia atitinkamą transakciją ir užpildo D (`Submitted`, `Confirmed` arba `Rejected: <priežastis>`), E (transakcijos maišos reikšmė) ir F (laikas) stulpelius. Atmesta eilutė nekartojama; pataisytas reikšmes įrašykite naujoje eilutėje. Oracle taip pat išmoka apmokėjimą už kiekvieną pristatytą užsakymą, kurio pirkėjas per 5 minučių patvirtinimo laiką nepatvirtino gavimo.
+D-F stulpelius palikite tuščius. Kas 15 sekundžių oracle paima eilutes, kurių A-C stulpeliai visi užpildyti (iš dalies užpildyta eilutė laukia), iš savo piniginės išsiunčia atitinkamą transakciją ir užpildo D (`Submitted`, `Confirmed` arba `Rejected: <priežastis>`), E (transakcijos maišos reikšmė) ir F (laikas) stulpelius. Eilutė atmetama tik dėl neteisingų duomenų arba sutarties atmestos transakcijos; atmesta eilutė nekartojama, todėl pataisytas reikšmes įrašykite naujoje eilutėje. Laikina klaida (RPC užklausų riba, tinklo klaida, per mažas oracle balansas) eilutės nekeičia, ir ji bandoma dar kartą per kitą patikrinimą. `Submitted` eilutė, pavyzdžiui, po oracle paleidimo iš naujo, užbaigiama pagal jos transakcijos maišos reikšmę, transakcijos nesiunčiant dar kartą; iš naujo siunčiama tik transakcija, kurios tinklas nemato 5 minutes. Oracle taip pat išmoka apmokėjimą už kiekvieną pristatytą užsakymą, kurio pirkėjas per 5 minučių patvirtinimo laiką nepatvirtino gavimo.
 
 Kad stebėjimas veiktų nuolat, palikite terminalo procesą įjungtą. Jį sustabdysite paspaudę `Ctrl+C`. Procesą galima saugiai paleisti iš naujo: oracle tęs darbą nuo `OracleState`, o unikalūs įvykių ID apsaugo nuo pasikartojančių eilučių. Vienu metu leiskite tik vieną oracle procesą.
 

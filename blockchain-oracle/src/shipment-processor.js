@@ -1,6 +1,15 @@
+const { Transaction } = require("ethers");
+
 const { orderStatusNames, stageTrackingPrefixes } = require("./contracts");
 
 const maxLocationBytes = 100;
+const defaultDroppedTransactionTimeoutMs = 5 * 60_000;
+
+const notBroadcastErrorCodes = new Set([
+  "INSUFFICIENT_FUNDS",
+  "NONCE_EXPIRED",
+  "REPLACEMENT_UNDERPRICED",
+]);
 
 const shipmentActions = {
   intransit: "recordInTransit",
@@ -74,8 +83,11 @@ function createShipmentProcessor({
   runTransaction = (task) => task(),
   logger = console,
   now = () => new Date().toISOString(),
+  currentTime = () => Date.now(),
+  droppedTransactionTimeoutMs = defaultDroppedTransactionTimeoutMs,
 }) {
   let isProcessingShipments = false;
+  const unknownTransactionsSince = new Map();
   const settledOrders = new Map(
     Object.keys(marketplaces).map((stage) => [stage, new Set()]),
   );
@@ -102,6 +114,42 @@ function createShipmentProcessor({
     }
   }
 
+  async function submitShipmentTransaction(update, validated) {
+    const marketplace = marketplaces[validated.stage];
+    const signer = marketplace.runner;
+
+    return runTransaction(async () => {
+      const request = await marketplace[validated.action].populateTransaction(
+        validated.orderId,
+        validated.location,
+      );
+      const populated = await signer.populateTransaction(request);
+      const signedTransaction = await signer.signTransaction(populated);
+      const transactionHash = Transaction.from(signedTransaction).hash;
+
+      await store.updateShipmentRow(
+        update.rowNumber,
+        "Submitted",
+        transactionHash,
+        now(),
+      );
+
+      let response;
+
+      try {
+        response = await provider.broadcastTransaction(signedTransaction);
+      } catch (error) {
+        if (notBroadcastErrorCodes.has(error.code)) {
+          await store.updateShipmentRow(update.rowNumber, "", "", "");
+        }
+
+        throw error;
+      }
+
+      return response.wait();
+    });
+  }
+
   async function applyShipmentUpdate(update) {
     const validated = validateShipmentUpdate(update, marketplaces);
 
@@ -115,39 +163,22 @@ function createShipmentProcessor({
       return;
     }
 
-    const marketplace = marketplaces[validated.stage];
-    let transactionHash = "";
-
     try {
-      await runTransaction(async () => {
-        const transaction = await marketplace[validated.action](
-          validated.orderId,
-          validated.location,
-        );
-        transactionHash = transaction.hash;
-
-        await store.updateShipmentRow(
-          update.rowNumber,
-          "Submitted",
-          transactionHash,
-          now(),
-        );
-        await transaction.wait();
-      });
+      const receipt = await submitShipmentTransaction(update, validated);
 
       await store.updateShipmentRow(
         update.rowNumber,
         "Confirmed",
-        transactionHash,
+        receipt.hash,
         now(),
       );
       logger.log(
-        `${validated.stage} order ${validated.orderId}: ${validated.action} confirmed (${transactionHash}).`,
+        `${validated.stage} order ${validated.orderId}: ${validated.action} confirmed (${receipt.hash}).`,
       );
     } catch (error) {
-      if (transactionHash && error.code !== "CALL_EXCEPTION") {
+      if (error.code !== "CALL_EXCEPTION") {
         logger.error(
-          `Shipment row ${update.rowNumber} outcome unknown (${transactionHash}):`,
+          `Shipment row ${update.rowNumber} not finished, will retry:`,
           errorReason(error),
         );
         return;
@@ -156,7 +187,7 @@ function createShipmentProcessor({
       await store.updateShipmentRow(
         update.rowNumber,
         `Rejected: ${errorReason(error)}`,
-        transactionHash,
+        error.receipt?.hash ?? "",
         now(),
       );
       logger.error(
@@ -164,6 +195,63 @@ function createShipmentProcessor({
         errorReason(error),
       );
     }
+  }
+
+  async function reconcileSubmittedUpdate(update) {
+    const { transactionHash } = update;
+    const receipt = await provider.getTransactionReceipt(transactionHash);
+
+    if (receipt) {
+      unknownTransactionsSince.delete(transactionHash);
+
+      if (receipt.status === 1) {
+        await store.updateShipmentRow(
+          update.rowNumber,
+          "Confirmed",
+          transactionHash,
+          now(),
+        );
+        logger.log(
+          `Shipment row ${update.rowNumber}: submitted transaction confirmed (${transactionHash}).`,
+        );
+      } else {
+        await store.updateShipmentRow(
+          update.rowNumber,
+          "Rejected: transaction reverted",
+          transactionHash,
+          now(),
+        );
+        logger.error(
+          `Shipment row ${update.rowNumber} rejected: transaction reverted (${transactionHash}).`,
+        );
+      }
+
+      return;
+    }
+
+    if (await provider.getTransaction(transactionHash)) {
+      unknownTransactionsSince.delete(transactionHash);
+      return;
+    }
+
+    if (!unknownTransactionsSince.has(transactionHash)) {
+      unknownTransactionsSince.set(transactionHash, currentTime());
+    }
+
+    const submittedAt = Date.parse(update.processedAt);
+    const unknownSince = Number.isNaN(submittedAt)
+      ? unknownTransactionsSince.get(transactionHash)
+      : submittedAt;
+
+    if (currentTime() - unknownSince < droppedTransactionTimeoutMs) {
+      return;
+    }
+
+    unknownTransactionsSince.delete(transactionHash);
+    logger.error(
+      `Shipment row ${update.rowNumber}: transaction ${transactionHash} was dropped; submitting it again.`,
+    );
+    await applyShipmentUpdate(update);
   }
 
   async function releaseExpiredOrders() {
@@ -227,7 +315,18 @@ function createShipmentProcessor({
       const updates = await store.loadPendingShipmentUpdates();
 
       for (const update of updates) {
-        await applyShipmentUpdate(update);
+        try {
+          if (update.oracleStatus === "Submitted") {
+            await reconcileSubmittedUpdate(update);
+          } else {
+            await applyShipmentUpdate(update);
+          }
+        } catch (error) {
+          logger.error(
+            `Shipment row ${update.rowNumber} will be retried:`,
+            errorReason(error),
+          );
+        }
       }
 
       await releaseExpiredOrders();

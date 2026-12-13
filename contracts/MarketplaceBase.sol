@@ -276,9 +276,7 @@ abstract contract MarketplaceBase is ReentrancyGuard {
 
         order.status = OrderStatus.Cancelled;
 
-        Listing storage listing = listings[order.productId];
-        listing.availableQuantity += order.quantity;
-        listing.active = true;
+        _restoreListingQuantity(order.productId, order.quantity);
 
         _emitStatusChanged(_orderId, "Order cancelled and payment refunded");
 
@@ -340,6 +338,22 @@ abstract contract MarketplaceBase is ReentrancyGuard {
             (bool feePaid, ) = dividendPool.call{value: _order.dividendFee}("");
             require(feePaid, "Dividend fee payment failed");
         }
+    }
+
+    function _restoreListingQuantity(
+        uint256 _productId,
+        uint256 _quantity
+    ) private {
+        Listing storage listing = listings[_productId];
+
+        unchecked {
+            uint256 restored = listing.availableQuantity + _quantity;
+
+            listing.availableQuantity =
+                restored < _quantity ? type(uint256).max : restored;
+        }
+
+        listing.active = true;
     }
 
     function _sendOrDefer(address _recipient, uint256 _amount) private {

@@ -220,6 +220,8 @@ The spreadsheet will contain these tabs:
 | `ProductTracking`  | Every order status change (`OrderStatusChanged` events) with its location: the product journey.                                |
 | `Shipments`        | **Input** for courier updates that the oracle sends on-chain (see below).                                                      |
 | `OpenShipments`    | The courier's worklist: orders shipped but not yet delivered, with their tracking codes. Rewritten by the oracle; do not edit. |
+
+Only orders of the marketplace addresses in `.env` appear in `OpenShipments`, so the tracking codes of an older deployment (which also start at `PW-1`) do not get mixed in. If a tab already holds rows in an older column layout, the oracle renames it to `<Tab>_legacy_<time>` and creates a new tab with the current columns.
 | `Investments`      | `TokensPurchased` events.                                                                                                      |
 | `DividendPeriods`  | Closed periods and their snapshots.                                                                                            |
 | `DividendPayments` | Successful and deferred dividend events.                                                                                       |
@@ -250,7 +252,7 @@ To report a movement, fill in columns A-C of a new `Shipments` row:
 
 The prefix selects the marketplace (`PW` = `ProducerWholesaler`, `WR` = `WholesalerRetailer`, `RC` = `RetailerConsumer`), because each marketplace numbers its orders from 1. Every order's tracking code is also shown in the `ProductTracking` sheet.
 
-Leave columns D-F empty. Every 15 seconds the oracle sends the matching transaction from its wallet and fills in D (`Submitted`, `Confirmed`, or `Rejected: <reason>`), E (transaction hash) and F (time). A rejected row is never retried; enter the corrected values in a new row. The oracle also releases the payment of every delivered order whose buyer has not confirmed receipt within the 5-minute confirmation window.
+Leave columns D-F empty. Every 15 seconds the oracle picks up rows whose columns A-C are all filled (a half-filled row waits), sends the matching transaction from its wallet and fills in D (`Submitted`, `Confirmed`, or `Rejected: <reason>`), E (transaction hash) and F (time). A row is rejected only for invalid input or an on-chain revert; a rejected row is never retried, so enter the corrected values in a new row. A temporary failure (RPC rate limit, network error, low oracle balance) leaves the row as it was and it is retried on the next check. A `Submitted` row, for example after an oracle restart, is settled from its transaction hash without sending the transaction again; only a transaction the network has not seen for 5 minutes is sent again. The oracle also releases the payment of every delivered order whose buyer has not confirmed receipt within the 5-minute confirmation window.
 
 If the oracle logs `expects oracle 0x..., but ORACLE_PRIVATE_KEY belongs to 0x...`, the marketplaces were deployed with a different oracle address and will reject its shipment updates.
 

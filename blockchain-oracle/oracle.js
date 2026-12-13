@@ -12,6 +12,7 @@ const { createShipmentProcessor } = require("./src/shipment-processor");
 const { createTransactionQueue } = require("./src/transaction-queue");
 
 const minRpcRequestIntervalMs = 150;
+const openShipmentsRefreshIntervalMs = 60_000;
 
 async function main() {
   require("dotenv").config();
@@ -49,9 +50,19 @@ async function main() {
 
   await store.ensureSpreadsheetTabs();
 
-  const openShipments = createOpenShipmentsTracker({ store });
+  const openShipments = createOpenShipmentsTracker({
+    store,
+    marketplaceAddresses: [
+      config.producerWholesalerAddress,
+      config.wholesalerRetailerAddress,
+      config.retailerConsumerAddress,
+    ]
+      .filter(Boolean)
+      .map((address) => address.trim()),
+  });
 
   await openShipments.refresh();
+  setInterval(openShipments.refresh, openShipmentsRefreshIntervalMs);
 
   const contracts = await createReadContracts(config, provider);
   const eventSources = createEventSources({ contracts, config });
@@ -69,8 +80,13 @@ async function main() {
   await eventProcessor.processEventLogs();
   setInterval(eventProcessor.processEventLogs, config.eventPollIntervalMs);
 
+  const signerProvider = new ethers.JsonRpcProvider(
+    rpcRequest,
+    ethers.Network.from("sepolia"),
+    { staticNetwork: true, batchMaxCount: 1, cacheTimeout: -1 },
+  );
   const oracleSigner = config.oraclePrivateKey
-    ? new ethers.Wallet(config.oraclePrivateKey, provider)
+    ? new ethers.Wallet(config.oraclePrivateKey, signerProvider)
     : null;
   const runTransaction = createTransactionQueue();
 
