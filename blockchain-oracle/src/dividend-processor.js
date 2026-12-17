@@ -2,6 +2,7 @@ function createDividendProcessor({
   dividendPool,
   provider,
   dividendPayoutBatchSize,
+  runTransaction = (task) => task(),
   logger = console,
 }) {
   let isProcessingDividends = false;
@@ -13,10 +14,12 @@ function createDividendProcessor({
     ]);
 
     while (payoutCursor < payoutInvestorCount) {
-      const transaction = await dividendPool.payDividendBatch(
-        dividendPayoutBatchSize,
-      );
-      const receipt = await transaction.wait();
+      const receipt = await runTransaction(async () => {
+        const transaction = await dividendPool.payDividendBatch(
+          dividendPayoutBatchSize,
+        );
+        return transaction.wait();
+      });
 
       logger.log(`Dividend batch paid: ${receipt.hash}`);
 
@@ -46,8 +49,10 @@ function createDividendProcessor({
         return;
       }
 
-      const transaction = await dividendPool.closeDividendPeriod();
-      const receipt = await transaction.wait();
+      const receipt = await runTransaction(async () => {
+        const transaction = await dividendPool.closeDividendPeriod();
+        return transaction.wait();
+      });
 
       logger.log(`Dividend period closed: ${receipt.hash}`);
 

@@ -1,5 +1,7 @@
 const { ethers } = require("ethers");
 
+const { formatTrackingCode, orderStatusNames } = require("./contracts");
+
 async function countSnapshotEligibleInvestors({
   dividendPool,
   token,
@@ -28,6 +30,59 @@ async function countSnapshotEligibleInvestors({
   return investorVotes.filter((votes) => votes > 0n).length;
 }
 
+function createMarketplaceEventSources({ stage, contract, now }) {
+  return [
+    {
+      contract,
+      eventName: "OrderStatusChanged",
+      tabName: "ProductTracking",
+      toRow: async (log) => {
+        const block = await log.getBlock();
+        const status = Number(log.args.status);
+
+        return [
+          now(),
+          formatTrackingCode(stage, log.args.orderId),
+          stage,
+          log.args.orderId.toString(),
+          log.args.productId.toString(),
+          log.args.seller,
+          log.args.buyer,
+          log.args.quantity.toString(),
+          orderStatusNames[status] ?? status.toString(),
+          log.args.location,
+          new Date(block.timestamp * 1000).toISOString(),
+          log.transactionHash,
+          log.blockNumber.toString(),
+        ];
+      },
+    },
+    {
+      contract,
+      eventName: "OrderCompleted",
+      tabName: "ValueChain",
+      toRow: (log) => [
+        now(),
+        stage,
+        "OrderCompleted",
+        log.args.orderId.toString(),
+        log.args.productId.toString(),
+        log.args.seller,
+        log.args.buyer,
+        log.args.quantity.toString(),
+        ethers.formatEther(log.args.productPrice),
+        log.args.productPrice.toString(),
+        ethers.formatEther(log.args.dividendFee),
+        log.args.dividendFee.toString(),
+        log.args.dividendPool,
+        log.args.autoReleased ? "AutoReleased" : "BuyerConfirmed",
+        log.transactionHash,
+        log.blockNumber.toString(),
+      ],
+    },
+  ];
+}
+
 function createEventSources({
   contracts,
   config,
@@ -43,69 +98,13 @@ function createEventSources({
   } = contracts;
 
   return [
-    producerWholesaler && {
-      contract: producerWholesaler,
-      eventName: "ProductSold",
-      tabName: "ValueChain",
-      toRow: (log) => [
-        now(),
-        "ProducerWholesaler",
-        "ProductSold",
-        log.args.productId.toString(),
-        log.args.producer,
-        log.args.wholesaler,
-        log.args.quantity.toString(),
-        ethers.formatEther(log.args.totalPrice),
-        log.args.totalPrice.toString(),
-        ethers.formatEther(log.args.dividendFee),
-        log.args.dividendFee.toString(),
-        log.args.dividendPool,
-        log.transactionHash,
-        log.blockNumber.toString(),
-      ],
-    },
-    wholesalerRetailer && {
-      contract: wholesalerRetailer,
-      eventName: "ProductSold",
-      tabName: "ValueChain",
-      toRow: (log) => [
-        now(),
-        "WholesalerRetailer",
-        "ProductSold",
-        log.args.productId.toString(),
-        log.args.wholesaler,
-        log.args.retailer,
-        log.args.quantity.toString(),
-        ethers.formatEther(log.args.totalPrice),
-        log.args.totalPrice.toString(),
-        ethers.formatEther(log.args.dividendFee),
-        log.args.dividendFee.toString(),
-        log.args.dividendPool,
-        log.transactionHash,
-        log.blockNumber.toString(),
-      ],
-    },
-    retailerConsumer && {
-      contract: retailerConsumer,
-      eventName: "ProductSold",
-      tabName: "ValueChain",
-      toRow: (log) => [
-        now(),
-        "RetailerConsumer",
-        "ProductSold",
-        log.args.productId.toString(),
-        log.args.retailer,
-        log.args.consumer,
-        log.args.quantity.toString(),
-        ethers.formatEther(log.args.totalPrice),
-        log.args.totalPrice.toString(),
-        ethers.formatEther(log.args.dividendFee),
-        log.args.dividendFee.toString(),
-        log.args.dividendPool,
-        log.transactionHash,
-        log.blockNumber.toString(),
-      ],
-    },
+    ...[
+      ["ProducerWholesaler", producerWholesaler],
+      ["WholesalerRetailer", wholesalerRetailer],
+      ["RetailerConsumer", retailerConsumer],
+    ].flatMap(([stage, contract]) =>
+      contract ? createMarketplaceEventSources({ stage, contract, now }) : [],
+    ),
     tokenSale && {
       contract: tokenSale,
       eventName: "TokensPurchased",

@@ -1,10 +1,11 @@
 const spreadsheetTabs = {
   ValueChain: {
-    lastColumn: "O",
+    lastColumn: "Q",
     headers: [
       "Event Recorded At",
       "Stage",
       "Event",
+      "Order ID",
       "Product ID",
       "Seller Address",
       "Buyer Address",
@@ -14,9 +15,55 @@ const spreadsheetTabs = {
       "Dividend Fee (ETH)",
       "Dividend Fee (Wei)",
       "Dividend Pool Contract Address",
+      "Settlement",
       "Transaction Hash",
       "Block Number",
       "Event ID",
+    ],
+  },
+  ProductTracking: {
+    lastColumn: "N",
+    headers: [
+      "Event Recorded At",
+      "Tracking Code",
+      "Stage",
+      "Order ID",
+      "Product ID",
+      "Seller Address",
+      "Buyer Address",
+      "Quantity",
+      "Status",
+      "Location",
+      "Status Changed At",
+      "Transaction Hash",
+      "Block Number",
+      "Event ID",
+    ],
+  },
+  Shipments: {
+    lastColumn: "F",
+    headers: [
+      "Tracking Code",
+      "Status",
+      "Location",
+      "Oracle Status",
+      "Transaction Hash",
+      "Processed At",
+    ],
+  },
+  OpenShipments: {
+    lastColumn: "J",
+    headers: [
+      "Tracking Code",
+      "Status",
+      "Next Step",
+      "Last Location",
+      "Status Since",
+      "Stage",
+      "Product ID",
+      "Quantity",
+      "Seller Address",
+      "Buyer Address",
     ],
   },
   Investments: {
@@ -76,6 +123,7 @@ const spreadsheetTabs = {
 
 const eventTabNames = [
   "ValueChain",
+  "ProductTracking",
   "Investments",
   "DividendPeriods",
   "DividendPayments",
@@ -111,65 +159,137 @@ async function addEventRow(tabName, row, log, recordedEventIds, appendRow) {
   const tabEventIds = recordedEventIds.get(tabName);
 
   if (tabEventIds.has(id)) {
-    return;
+    return false;
   }
 
   await appendRow(tabName, [...row, id]);
   tabEventIds.add(id);
+  return true;
+}
+
+function legacyTabName(tabName, existingTabs, date = new Date()) {
+  const stamp = date.toISOString().slice(0, 19).replace(/[-:T]/g, "");
+  let candidate = `${tabName}_legacy_${stamp}`;
+
+  for (let suffix = 2; existingTabs.has(candidate); suffix++) {
+    candidate = `${tabName}_legacy_${stamp}_${suffix}`;
+  }
+
+  return candidate;
 }
 
 function createGoogleSheetsStore({ sheets, spreadsheetId, logger = console }) {
   async function ensureSpreadsheetTabs() {
     const spreadsheet = await sheets.spreadsheets.get({
       spreadsheetId,
-      fields: "sheets.properties.title",
+      fields: "sheets.properties(sheetId,title)",
     });
 
-    const existingTabs = new Set(
-      spreadsheet.data.sheets.map((sheet) => sheet.properties.title),
+    const sheetIds = new Map(
+      spreadsheet.data.sheets.map((sheet) => [
+        sheet.properties.title,
+        sheet.properties.sheetId,
+      ]),
     );
-    const missingTabs = Object.keys(spreadsheetTabs).filter(
-      (tabName) => !existingTabs.has(tabName),
-    );
+    const existingTabs = new Set(sheetIds.keys());
+    const tabNames = Object.keys(spreadsheetTabs);
+    const presentTabs = tabNames.filter((tabName) => existingTabs.has(tabName));
+    const currentTopRows = new Map();
 
-    if (missingTabs.length > 0) {
+    if (presentTabs.length > 0) {
+      const response = await sheets.spreadsheets.values.batchGet({
+        spreadsheetId,
+        ranges: presentTabs.map((tabName) => `${tabName}!A1:ZZ2`),
+      });
+
+      presentTabs.forEach((tabName, index) => {
+        const values = response.data.valueRanges?.[index]?.values ?? [];
+        currentTopRows.set(tabName, {
+          headers: (values[0] ?? []).map((value) => String(value)),
+          hasData: (values[1] ?? []).some((value) => String(value) !== ""),
+        });
+      });
+    }
+
+    const tabsToArchive = [];
+    const tabsNeedingHeaders = [];
+
+    for (const tabName of tabNames) {
+      const current = currentTopRows.get(tabName);
+
+      if (!current) {
+        tabsNeedingHeaders.push(tabName);
+        continue;
+      }
+
+      if (arraysEqual(current.headers, spreadsheetTabs[tabName].headers)) {
+        continue;
+      }
+
+      if (current.hasData) {
+        tabsToArchive.push(tabName);
+      }
+
+      tabsNeedingHeaders.push(tabName);
+    }
+
+    const requests = [];
+
+    for (const tabName of tabsToArchive) {
+      const archivedName = legacyTabName(tabName, existingTabs);
+
+      existingTabs.add(archivedName);
+      requests.push({
+        updateSheetProperties: {
+          properties: { sheetId: sheetIds.get(tabName), title: archivedName },
+          fields: "title",
+        },
+      });
+      logger.log(
+        `${tabName} has rows in an older column layout; renamed it to ${archivedName} and created a new ${tabName} tab.`,
+      );
+    }
+
+    for (const tabName of tabNames) {
+      if (!currentTopRows.has(tabName) || tabsToArchive.includes(tabName)) {
+        requests.push({ addSheet: { properties: { title: tabName } } });
+      }
+    }
+
+    if (requests.length > 0) {
       await sheets.spreadsheets.batchUpdate({
         spreadsheetId,
+        requestBody: { requests },
+      });
+    }
+
+    const staleHeaderTabs = tabsNeedingHeaders.filter(
+      (tabName) =>
+        currentTopRows.get(tabName)?.headers.length > 0 &&
+        !tabsToArchive.includes(tabName),
+    );
+
+    if (staleHeaderTabs.length > 0) {
+      await sheets.spreadsheets.values.batchClear({
+        spreadsheetId,
         requestBody: {
-          requests: missingTabs.map((tabName) => ({
-            addSheet: {
-              properties: {
-                title: tabName,
-              },
-            },
-          })),
+          ranges: staleHeaderTabs.map((tabName) => `${tabName}!1:1`),
         },
       });
     }
 
-    await Promise.all(
-      Object.entries(spreadsheetTabs).map(async ([tabName, configuration]) => {
-        const headerRange = `${tabName}!A1:${configuration.lastColumn}1`;
-        const currentHeader = await sheets.spreadsheets.values.get({
-          spreadsheetId,
-          range: headerRange,
-        });
-        const currentHeaders = currentHeader.data.values?.[0] ?? [];
-
-        if (arraysEqual(currentHeaders, configuration.headers)) {
-          return;
-        }
-
-        await sheets.spreadsheets.values.update({
-          spreadsheetId,
-          range: headerRange,
+    if (tabsNeedingHeaders.length > 0) {
+      await sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        requestBody: {
           valueInputOption: "RAW",
-          requestBody: {
-            values: [configuration.headers],
-          },
-        });
-      }),
-    );
+          data: tabsNeedingHeaders.map((tabName) => ({
+            range: `${tabName}!A1:${spreadsheetTabs[tabName].lastColumn}1`,
+            values: [spreadsheetTabs[tabName].headers],
+          })),
+        },
+      });
+    }
   }
 
   async function appendRow(tabName, row) {
@@ -240,14 +360,90 @@ function createGoogleSheetsStore({ sheets, spreadsheetId, logger = console }) {
     });
   }
 
+  async function loadPendingShipmentUpdates() {
+    const response = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: "Shipments!A2:F",
+    });
+
+    return (response.data.values ?? [])
+      .map((row, index) => ({
+        rowNumber: index + 2,
+        trackingCode: (row[0] ?? "").trim(),
+        status: (row[1] ?? "").trim(),
+        location: (row[2] ?? "").trim(),
+        oracleStatus: (row[3] ?? "").trim(),
+        transactionHash: (row[4] ?? "").trim(),
+        processedAt: (row[5] ?? "").trim(),
+      }))
+      .filter(
+        (update) =>
+          (update.oracleStatus === "Submitted" &&
+            update.transactionHash !== "") ||
+          (update.oracleStatus === "" &&
+            update.trackingCode !== "" &&
+            update.status !== "" &&
+            update.location !== ""),
+      );
+  }
+
+  async function updateShipmentRow(
+    rowNumber,
+    oracleStatus,
+    transactionHash,
+    processedAt,
+  ) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `Shipments!D${rowNumber}:F${rowNumber}`,
+      valueInputOption: "RAW",
+      requestBody: {
+        values: [[oracleStatus, transactionHash, processedAt]],
+      },
+    });
+  }
+
+  async function loadProductTrackingRows() {
+    const response = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `ProductTracking!A2:${spreadsheetTabs.ProductTracking.lastColumn}`,
+    });
+
+    return response.data.values ?? [];
+  }
+
+  async function replaceOpenShipments(rows) {
+    const { lastColumn } = spreadsheetTabs.OpenShipments;
+
+    if (rows.length > 0) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: `OpenShipments!A2:${lastColumn}${rows.length + 1}`,
+        valueInputOption: "RAW",
+        requestBody: {
+          values: rows,
+        },
+      });
+    }
+
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: `OpenShipments!A${rows.length + 2}:${lastColumn}`,
+    });
+  }
+
   return {
     addEventRow: (tabName, row, log, recordedEventIds) =>
       addEventRow(tabName, row, log, recordedEventIds, appendRow),
     appendRow,
     ensureSpreadsheetTabs,
     getLastProcessedBlock,
+    loadPendingShipmentUpdates,
+    loadProductTrackingRows,
     loadRecordedEventIds,
+    replaceOpenShipments,
     setLastProcessedBlock,
+    updateShipmentRow,
   };
 }
 

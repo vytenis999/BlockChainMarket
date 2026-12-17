@@ -1,24 +1,52 @@
-async function queryEventRange(eventSources, fromBlock, toBlock) {
-  const eventGroups = await Promise.all(
-    eventSources.map(async (source) => {
-      const filter = source.contract.filters[source.eventName]();
-      const logs = await source.contract.queryFilter(
-        filter,
-        fromBlock,
-        toBlock,
+const { EventLog } = require("ethers");
+
+// Fetches every source event with a single eth_getLogs call. (Infura rate limit)
+async function queryEventRange(eventSources, fromBlock, toBlock, provider) {
+  const sourcesByKey = new Map();
+
+  for (const source of eventSources) {
+    const fragment = source.contract.interface.getEvent(source.eventName);
+    const address = (await source.contract.getAddress()).toLowerCase();
+
+    sourcesByKey.set(`${address}:${fragment.topicHash}`, { source, fragment });
+  }
+
+  const matches = [...sourcesByKey.values()];
+  const logs = await provider.getLogs({
+    address: [
+      ...new Set([...sourcesByKey.keys()].map((key) => key.split(":")[0])),
+    ],
+    topics: [[...new Set(matches.map(({ fragment }) => fragment.topicHash))]],
+    fromBlock,
+    toBlock,
+  });
+
+  return logs
+    .flatMap((log) => {
+      const match = sourcesByKey.get(
+        `${log.address.toLowerCase()}:${log.topics[0]}`,
       );
 
-      return logs.map((log) => ({ log, source }));
-    }),
-  );
+      return match
+        ? [
+            {
+              log: new EventLog(
+                log,
+                match.source.contract.interface,
+                match.fragment,
+              ),
+              source: match.source,
+            },
+          ]
+        : [];
+    })
+    .sort((left, right) => {
+      if (left.log.blockNumber !== right.log.blockNumber) {
+        return left.log.blockNumber - right.log.blockNumber;
+      }
 
-  return eventGroups.flat().sort((left, right) => {
-    if (left.log.blockNumber !== right.log.blockNumber) {
-      return left.log.blockNumber - right.log.blockNumber;
-    }
-
-    return left.log.index - right.log.index;
-  });
+      return left.log.index - right.log.index;
+    });
 }
 
 function createEventProcessor({
@@ -28,6 +56,7 @@ function createEventProcessor({
   eventConfirmations,
   eventBlockRange,
   oracleStartBlock,
+  onRowsAdded = () => {},
   logger = console,
 }) {
   let isProcessingEvents = false;
@@ -38,6 +67,8 @@ function createEventProcessor({
     }
 
     isProcessingEvents = true;
+
+    const updatedTabs = new Set();
 
     try {
       const latestBlock = await provider.getBlockNumber();
@@ -73,15 +104,24 @@ function createEventProcessor({
           fromBlock + eventBlockRange - 1,
           confirmedBlock,
         );
-        const events = await queryEventRange(eventSources, fromBlock, toBlock);
+        const events = await queryEventRange(
+          eventSources,
+          fromBlock,
+          toBlock,
+          provider,
+        );
 
         for (const { log, source } of events) {
-          await store.addEventRow(
+          const added = await store.addEventRow(
             source.tabName,
             await source.toRow(log),
             log,
             recordedEventIds,
           );
+
+          if (added) {
+            updatedTabs.add(source.tabName);
+          }
         }
 
         await store.setLastProcessedBlock(toBlock);
@@ -95,6 +135,10 @@ function createEventProcessor({
       );
     } finally {
       isProcessingEvents = false;
+    }
+
+    if (updatedTabs.size > 0) {
+      await onRowsAdded(updatedTabs);
     }
   }
 
